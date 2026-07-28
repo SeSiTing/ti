@@ -1,0 +1,515 @@
+/**
+ * ti 自测。零依赖、不碰真实 API、不烧 token。
+ *
+ * 覆盖的是"改坏了不会立刻发现"的地方：中断时的消息配对、wire 折叠、
+ * 错误如何变成 stopReason。happy path 反而最不需要测 —— 它一坏就看得见。
+ *
+ *   npm run selftest
+ */
+import {
+  anthropicMessages,
+  builtinTools,
+  runLoop,
+  userMessage,
+  type AssistantMessage,
+  type Context,
+  type ModelProvider,
+  type ToolCallContent,
+} from "ti-agent-core";
+
+// ---------- 迷你断言 ----------
+
+let passed = 0;
+let failed = 0;
+const failures: string[] = [];
+
+function check(name: string, condition: boolean, detail?: string): void {
+  if (condition) {
+    passed++;
+    console.log(`\x1b[32m  ✓\x1b[0m ${name}`);
+  } else {
+    failed++;
+    failures.push(name);
+    console.log(`\x1b[31m  ✗\x1b[0m ${name}`);
+    if (detail) console.log(`\x1b[2m      ${detail}\x1b[0m`);
+  }
+}
+
+function eq(name: string, actual: unknown, expected: unknown): void {
+  const a = JSON.stringify(actual);
+  const e = JSON.stringify(expected);
+  check(name, a === e, a === e ? undefined : `expected ${e}\n      actual   ${a}`);
+}
+
+function section(title: string): void {
+  console.log(`\n\x1b[36m${title}\x1b[0m`);
+}
+
+// ---------- 测试替身 ----------
+
+const call = (id: string, name: string, args: Record<string, unknown>): ToolCallContent => ({
+  type: "toolCall",
+  id,
+  name,
+  arguments: args,
+});
+
+/** 按脚本逐轮返回预设响应的 provider */
+function scripted(...turns: AssistantMessage[]): ModelProvider {
+  let i = 0;
+  return {
+    name: "scripted",
+    async complete() {
+      const turn = turns[Math.min(i, turns.length - 1)];
+      i++;
+      if (!turn) throw new Error("scripted provider exhausted");
+      return structuredClone(turn);
+    },
+  };
+}
+
+const assistant = (
+  content: AssistantMessage["content"],
+  stopReason: AssistantMessage["stopReason"] = "toolUse",
+): AssistantMessage => ({ role: "assistant", content, stopReason });
+
+const done = (text: string): AssistantMessage =>
+  assistant([{ type: "text", text }], "stop");
+
+function ctx(prompt = "go"): Context {
+  return { systemPrompt: "test", messages: [userMessage(prompt)] };
+}
+
+const roles = (c: Context) => c.messages.map((m) => m.role).join(",");
+
+// ---------- 1. loop 基本流转 ----------
+
+async function testBasicFlow() {
+  section("loop 基本流转");
+
+  const result = await runLoop(ctx(), {
+    provider: scripted(
+      assistant([
+        { type: "text", text: "读文件" },
+        call("t1", "read_file", { path: "package.json" }),
+        call("t2", "bash", { command: "echo hi" }),
+      ]),
+      done("完成"),
+    ),
+    tools: builtinTools,
+  });
+
+  eq("两轮结束", result.turns, 2);
+  eq("stopReason=stop", result.stopReason, "stop");
+  eq("finalText 取最后一条 assistant", result.finalText, "完成");
+  eq(
+    "并行工具产出两条独立 toolResult",
+    roles(result.context),
+    "user,assistant,toolResult,toolResult,assistant",
+  );
+
+  const results = result.context.messages.filter((m) => m.role === "toolResult");
+  // 断言盯的是"行号前缀存在"和"读到的确实是根 package.json"。
+  // 不要拿 "name" 字段当锚 —— 包改名时这条会假失败，而它跟 read_file 无关。
+  check(
+    "工具真的执行了（read_file 带行号）",
+    results[0]?.role === "toolResult" &&
+      !results[0].isError &&
+      /^ {4}1\t/m.test(results[0].content[0]!.text) &&
+      results[0].content[0]!.text.includes('"workspaces"'),
+  );
+  check(
+    "bash 拿到 stdout",
+    results[1]?.role === "toolResult" &&
+      results[1].content[0]!.text.trim() === "hi",
+  );
+}
+
+// ---------- 2. 中断（这是修过的 bug） ----------
+
+async function testAbortPairsResults() {
+  section("中断时 toolResult 必须配平");
+
+  const controller = new AbortController();
+  // 三个工具调用，第一个执行时就触发中断。
+  const provider = scripted(
+    assistant([
+      call("a1", "bash", { command: "echo one" }),
+      call("a2", "bash", { command: "echo two" }),
+      call("a3", "bash", { command: "echo three" }),
+    ]),
+    done("不该走到这里"),
+  );
+
+  const result = await runLoop(ctx(), {
+    provider,
+    tools: builtinTools,
+    signal: controller.signal,
+    onEvent: (e) => {
+      if (e.type === "toolEnd" && e.id === "a1") controller.abort();
+    },
+  });
+
+  eq("stopReason=aborted", result.stopReason, "aborted");
+  eq("只跑了一轮", result.turns, 1);
+
+  const calls = result.context.messages
+    .filter((m) => m.role === "assistant")
+    .flatMap((m) => m.role === "assistant" ? m.content : [])
+    .filter((c) => c.type === "toolCall");
+  const results = result.context.messages.filter((m) => m.role === "toolResult");
+
+  eq("3 个 tool_use 对应 3 个 tool_result", results.length, calls.length);
+  eq(
+    "id 一一配对且保序",
+    results.map((m) => m.role === "toolResult" && m.toolCallId),
+    ["a1", "a2", "a3"],
+  );
+  check(
+    "未执行的被标成 error 占位",
+    results[1]?.role === "toolResult" &&
+      results[1].isError &&
+      results[1].content[0]!.text.includes("aborted"),
+  );
+  // 这条是重点：配平后的 context 才能真的发回给模型。
+  const wire = capturedWire(result.context);
+  check(
+    "配平后的 context 能转成合法 wire",
+    wire !== null,
+    wire === null ? "toWireMessages 抛错" : undefined,
+  );
+}
+
+async function testAbortBeforeStart() {
+  section("开跑前就已中断");
+
+  const controller = new AbortController();
+  controller.abort();
+
+  let called = false;
+  const provider: ModelProvider = {
+    name: "never",
+    async complete() {
+      called = true;
+      return done("x");
+    },
+  };
+
+  const result = await runLoop(ctx(), {
+    provider,
+    tools: builtinTools,
+    signal: controller.signal,
+  });
+
+  eq("stopReason=aborted", result.stopReason, "aborted");
+  eq("turns=0", result.turns, 0);
+  check("一次模型都没调", !called);
+}
+
+async function testBashAbort() {
+  section("bash 工具响应中断");
+
+  const controller = new AbortController();
+  const bash = builtinTools.find((t) => t.definition.name === "bash")!;
+
+  const started = Date.now();
+  const pending = bash.execute({ command: "sleep 30" }, controller.signal);
+  setTimeout(() => controller.abort(), 150);
+  const r = await pending;
+  const elapsed = Date.now() - started;
+
+  check("中断后立刻返回而非等满 30s", elapsed < 3000, `elapsed=${elapsed}ms`);
+  check("标为 error", r.isError);
+  check("说明是中断", r.text.includes("aborted"), r.text);
+
+  // 已中断的 signal 不该再起子进程
+  const r2 = await bash.execute({ command: "echo should-not-run" }, controller.signal);
+  check("已中断的 signal 直接短路", r2.isError && !r2.text.includes("should-not-run"), r2.text);
+}
+
+// ---------- 3. 错误处理 ----------
+
+async function testProviderError() {
+  section("provider 抛错");
+
+  const provider: ModelProvider = {
+    name: "boom",
+    async complete() {
+      throw new Error("HTTP 429 rate limited");
+    },
+  };
+
+  const result = await runLoop(ctx(), { provider, tools: builtinTools });
+
+  eq("stopReason=error", result.stopReason, "error");
+  check("错误信息进了 context 而不是被吞掉", result.finalText.includes("429"), result.finalText);
+  eq("没有僵尸 toolResult", roles(result.context), "user,assistant");
+}
+
+async function testUnknownTool() {
+  section("模型幻觉出不存在的工具");
+
+  const result = await runLoop(ctx(), {
+    provider: scripted(
+      assistant([call("x1", "no_such_tool", {})]),
+      done("换个方式"),
+    ),
+    tools: builtinTools,
+  });
+
+  eq("不中断 loop，继续跑完", result.stopReason, "stop");
+  const tr = result.context.messages.find((m) => m.role === "toolResult");
+  check(
+    "以 error toolResult 的形式反馈给模型",
+    tr?.role === "toolResult" && tr.isError && tr.content[0]!.text.includes("unknown tool"),
+  );
+}
+
+async function testToolThrows() {
+  section("工具内部抛异常");
+
+  const result = await runLoop(ctx(), {
+    provider: scripted(assistant([call("e1", "explode", {})]), done("ok")),
+    tools: [
+      {
+        definition: { name: "explode", description: "boom", inputSchema: { type: "object" } },
+        async execute() {
+          throw new Error("kaboom");
+        },
+      },
+    ],
+  });
+
+  eq("异常不冒泡出 loop", result.stopReason, "stop");
+  const tr = result.context.messages.find((m) => m.role === "toolResult");
+  check(
+    "变成模型可见的 error 结果",
+    tr?.role === "toolResult" && tr.isError && tr.content[0]!.text === "kaboom",
+  );
+}
+
+async function testMaxTurns() {
+  section("maxTurns 上限");
+
+  // 永远要求调工具 —— 不设上限就是死循环。
+  const result = await runLoop(ctx(), {
+    provider: scripted(assistant([call("loop", "bash", { command: "true" })])),
+    tools: builtinTools,
+    maxTurns: 3,
+  });
+
+  eq("恰好跑满 3 轮", result.turns, 3);
+  eq("以 length 结束", result.stopReason, "length");
+}
+
+// ---------- 4. wire 转换（adapter 的核心职责） ----------
+
+let lastBody: any = null;
+
+function fakeFetch(response: unknown, status = 200): typeof fetch {
+  return (async (_url: string, init: any) => {
+    lastBody = JSON.parse(init.body);
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      statusText: "test",
+      async json() {
+        return response;
+      },
+      async text() {
+        return JSON.stringify(response);
+      },
+    };
+  }) as unknown as typeof fetch;
+}
+
+/** 借 adapter 把 context 转成 wire，抛错则返回 null */
+function capturedWire(context: Context): unknown | null {
+  const original = globalThis.fetch;
+  globalThis.fetch = fakeFetch({ content: [], stop_reason: "end_turn" });
+  try {
+    const p = anthropicMessages({ baseUrl: "http://x", apiKey: "k", model: "m" });
+    void p.complete({ systemPrompt: context.systemPrompt, messages: context.messages, tools: [] });
+    return lastBody;
+  } catch {
+    return null;
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+async function testWireFolding() {
+  section("wire 转换：toolResult 折叠");
+
+  const original = globalThis.fetch;
+  globalThis.fetch = fakeFetch({
+    content: [{ type: "text", text: "hi" }],
+    stop_reason: "end_turn",
+    usage: { input_tokens: 10, output_tokens: 3 },
+  });
+
+  try {
+    const provider = anthropicMessages({
+      baseUrl: "http://x",
+      apiKey: "k",
+      model: "m",
+    });
+
+    const context: Context = {
+      messages: [
+        userMessage("go"),
+        assistant([call("p1", "bash", {}), call("p2", "bash", {})]),
+        {
+          role: "toolResult",
+          toolCallId: "p1",
+          toolName: "bash",
+          content: [{ type: "text", text: "r1" }],
+          isError: false,
+        },
+        {
+          role: "toolResult",
+          toolCallId: "p2",
+          toolName: "bash",
+          content: [{ type: "text", text: "r2" }],
+          isError: false,
+        },
+        userMessage("继续"),
+      ],
+    };
+
+    const msg = await provider.complete({ messages: context.messages, tools: [] });
+
+    const wire = lastBody.messages;
+    eq("4 条内部消息压成 4 条 wire", wire.length, 4);
+    eq("角色序列", wire.map((m: any) => m.role), ["user", "assistant", "user", "user"]);
+    eq(
+      "两条 toolResult 折叠进同一条 user message",
+      wire[2].content.map((b: any) => b.tool_use_id),
+      ["p1", "p2"],
+    );
+    check(
+      "后续真实 user 消息没有被吸进去",
+      wire[3].content.length === 1 && wire[3].content[0].type === "text",
+      JSON.stringify(wire[3]),
+    );
+
+    eq("响应解析：stopReason", msg.stopReason, "stop");
+    eq("响应解析：usage", msg.usage, { inputTokens: 10, outputTokens: 3 });
+    check("raw 逃生舱保留原始响应", msg.raw !== undefined);
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+async function testWireBlocks() {
+  section("wire 转换：块类型");
+
+  const original = globalThis.fetch;
+  globalThis.fetch = fakeFetch({
+    content: [
+      { type: "thinking", thinking: "想一想", signature: "sig-abc" },
+      { type: "text", text: "答案" },
+      { type: "tool_use", id: "u1", name: "bash", input: { command: "ls" } },
+      { type: "server_side_thing", whatever: 1 },
+    ],
+    stop_reason: "tool_use",
+  });
+
+  try {
+    const provider = anthropicMessages({ baseUrl: "http://x", apiKey: "k", model: "m" });
+    const msg = await provider.complete({ messages: [userMessage("go")], tools: [] });
+
+    eq(
+      "四类块都进来了，未知块不丢弃",
+      msg.content.map((c) => c.type),
+      ["thinking", "text", "toolCall", "text"],
+    );
+    eq("tool_use → toolCall 保留入参", (msg.content[2] as ToolCallContent).arguments, {
+      command: "ls",
+    });
+    check("未知块降级为可见文本", (msg.content[3] as any).text.includes("unsupported"));
+    eq("stop_reason 映射", msg.stopReason, "toolUse");
+
+    // 回传：带签名的 thinking 原样回去，不带签名的降级成 text
+    await provider.complete({
+      messages: [
+        userMessage("go"),
+        assistant(
+          [
+            { type: "thinking", thinking: "有签名", signature: "s" },
+            { type: "thinking", thinking: "没签名" },
+          ],
+          "stop",
+        ),
+      ],
+      tools: [],
+    });
+    const blocks = lastBody.messages[1].content;
+    eq("带签名的原样回传", blocks[0].type, "thinking");
+    eq("默认下无签名降级为 text（官方端点会拒）", blocks[1].type, "text");
+
+    // 百炼这类端点接受无签名回传，开关打开后不该再降级
+    const lenient = anthropicMessages({
+      baseUrl: "http://x",
+      apiKey: "k",
+      model: "m",
+      allowUnsignedThinking: true,
+    });
+    await lenient.complete({
+      messages: [
+        userMessage("go"),
+        assistant([{ type: "thinking", thinking: "没签名" }], "stop"),
+      ],
+      tools: [],
+    });
+    const lenientBlock = lastBody.messages[1].content[0];
+    eq("开关打开后原样回传", lenientBlock.type, "thinking");
+    check("不带 signature 字段", !("signature" in lenientBlock), JSON.stringify(lenientBlock));
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+async function testHttpError() {
+  section("wire 转换：HTTP 错误");
+
+  const original = globalThis.fetch;
+  globalThis.fetch = fakeFetch({ error: { message: "bad key" } }, 401);
+
+  try {
+    const provider = anthropicMessages({ baseUrl: "http://x", apiKey: "k", model: "m" });
+    const result = await runLoop(ctx(), { provider, tools: [] });
+    eq("HTTP 错误 → stopReason=error", result.stopReason, "error");
+    check("状态码可见", result.finalText.includes("401"), result.finalText);
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+// ---------- run ----------
+
+async function main() {
+  console.log("\x1b[1mti selftest\x1b[0m");
+
+  await testBasicFlow();
+  await testAbortPairsResults();
+  await testAbortBeforeStart();
+  await testBashAbort();
+  await testProviderError();
+  await testUnknownTool();
+  await testToolThrows();
+  await testMaxTurns();
+  await testWireFolding();
+  await testWireBlocks();
+  await testHttpError();
+
+  console.log(
+    `\n${failed === 0 ? "\x1b[32m✅" : "\x1b[31m❌"} ${passed} passed, ${failed} failed\x1b[0m`,
+  );
+  if (failed > 0) {
+    for (const f of failures) console.log(`\x1b[31m   - ${f}\x1b[0m`);
+  }
+  process.exit(failed === 0 ? 0 : 1);
+}
+
+main();

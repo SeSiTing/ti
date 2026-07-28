@@ -1,0 +1,23 @@
+{
+  "name": "ti-monorepo",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "ti": "tsx packages/cli/src/index.ts",
+    "build": "npm run build -w ti-coding-agent",
+    "typecheck": "tsc --noEmit",
+    "selftest": "tsx scripts/selftest.ts",
+    "probe": "tsx scripts/probe.ts",
+    "formula": "tsx scripts/formula.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsup": "^8.5.1",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}

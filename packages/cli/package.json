@@ -1,0 +1,22 @@
+{
+  "name": "ti-coding-agent",
+  "version": "0.0.1",
+  "description": "极简 coding agent —— 一个 loop、三个工具、零运行时依赖",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "ti": "./dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsup"
+  },
+  "devDependencies": {
+    "ti-agent-core": "*"
+  }
+}
