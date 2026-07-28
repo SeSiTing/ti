@@ -1,6 +1,47 @@
 # ti
 
-一个自研的 agent runtime。第一版是能跑通的最小骨架：一个 loop、三个工具、一个 provider。
+## 安装方式
+
+`ti` 目前还没发布到 npm / Homebrew；当前推荐从源码安装。
+
+要求：Node.js 20 或更高版本。
+
+```bash
+git clone git@github.com:SeSiTing/ti.git
+cd ti
+npm install
+npm run build
+cd packages/cli && npm link
+```
+
+完成后，命令就是 `ti`：
+
+```bash
+ti "读一下 package.json，告诉我依赖有哪些"
+```
+
+如果只想在仓库里临时跑一次，不需要 `npm link`：
+
+```bash
+npm run ti -- "读一下 package.json，告诉我依赖有哪些"
+```
+
+运行前配置模型环境变量。`BAILIAN_*` 可以直接用，`TI_*` 优先级更高：
+
+| 变量 | 回退顺序 |
+|---|---|
+| key | `TI_API_KEY` → `BAILIAN_API_KEY` → `DASHSCOPE_API_KEY` → `ANTHROPIC_API_KEY` |
+| base url | `TI_BASE_URL` → `BAILIAN_BASE_URL` → 百炼默认 |
+| model | `TI_MODEL` → `BAILIAN_MODEL` → `qwen3.7-max` |
+
+发布到 npm / Homebrew 之后，安装入口会是：
+
+```bash
+npm install -g @sesiting/ti
+brew install SeSiTing/tap/ti
+```
+
+`ti` 是一个自研的 agent runtime。第一版是能跑通的最小骨架：一个 loop、三个工具、一个 provider。
 
 ## 一分钟理解
 
@@ -58,17 +99,9 @@ scripts/selftest.ts             # 45 项自测，不碰真实 API
 scripts/probe.ts                # 探测端点能力
 ```
 
-## 用
+## 打包
 
-```bash
-npm install
-```
-
-```bash
-npm run ti -- "读一下 package.json，告诉我依赖有哪些"
-```
-
-打包成可分发的单文件（纯 node 执行，零运行时依赖）：
+打包成可分发的单文件（纯 Node.js 执行，零运行时依赖）：
 
 ```bash
 npm run build
@@ -80,21 +113,13 @@ npm run build
 cd packages/cli && npm link
 ```
 
-环境变量按顺序回退，`BAILIAN_*` 已经能直接用：
-
-| 变量 | 回退顺序 |
-|---|---|
-| key | `TI_API_KEY` → `BAILIAN_API_KEY` → `DASHSCOPE_API_KEY` → `ANTHROPIC_API_KEY` |
-| base url | `TI_BASE_URL` → `BAILIAN_BASE_URL` → 百炼默认 |
-| model | `TI_MODEL` → `BAILIAN_MODEL` → `qwen3.7-max` |
-
-## 发
+## 发布
 
 还没发布。链路是通的，三步：
 
 ```bash
 npm run build                                              # 1. 出 dist/
-cd packages/cli && npm publish --access public             # 2. 发到 npm
+(cd packages/cli && npm publish --access public)           # 2. 发到 npm
 npm run formula                                            # 3. 生成 formula，贴进 tap 仓库
 ```
 
