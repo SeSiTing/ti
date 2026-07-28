@@ -5,8 +5,10 @@ import {
   userMessage,
   type Context,
   type LoopEvent,
+  type ModelProvider,
 } from "ti-agent-core";
 import { createRequire } from "node:module";
+import { createInterface } from "node:readline";
 
 // 版本号的唯一真源是 package.json —— npm publish 认它，别处再抄一份必然不同步。
 // 相对路径在三种运行形态下都成立：tsx 跑 src/、node 跑 dist/、npm 装完跑 dist/。
@@ -17,9 +19,13 @@ const VERSION = (
 const USAGE = `ti · 极简 coding agent
 
 用法
+  ti                进入交互式多轮对话
   ti <prompt>       把 prompt 交给 agent，跑完退出
   ti --version      打印版本
   ti --help         打印本帮助
+
+交互命令
+  /exit, /quit      退出
 
 环境变量
   TI_API_KEY        API key（回退 BAILIAN_API_KEY / DASHSCOPE_API_KEY / ANTHROPIC_API_KEY）
@@ -99,24 +105,117 @@ function render(event: LoopEvent): void {
   }
 }
 
-async function main(): Promise<void> {
+async function runOneShot(
+  context: Context,
+  provider: ModelProvider,
+): Promise<number> {
+  const controller = new AbortController();
+  let interrupted = false;
+  const onSigint = () => {
+    if (interrupted) process.exit(130);
+    interrupted = true;
+    console.log(dim("\n^C — aborting, press again to force quit"));
+    controller.abort();
+  };
+  process.on("SIGINT", onSigint);
+
+  try {
+    const result = await runLoop(context, {
+      provider,
+      tools: builtinTools,
+      signal: controller.signal,
+      onEvent: render,
+    });
+    if (result.stopReason === "aborted") return 130;
+    return result.stopReason === "error" ? 1 : 0;
+  } finally {
+    process.off("SIGINT", onSigint);
+  }
+}
+
+async function runInteractive(
+  context: Context,
+  provider: ModelProvider,
+): Promise<number> {
+  const rl = createInterface({
+    input: process.stdin,
+    output: process.stdout,
+    terminal: process.stdin.isTTY,
+  });
+  let activeController: AbortController | undefined;
+  let exitCode = 0;
+  let inputClosed = false;
+
+  rl.on("close", () => {
+    inputClosed = true;
+  });
+
+  rl.on("SIGINT", () => {
+    if (!activeController) {
+      exitCode = 130;
+      console.log(dim("\n^C"));
+      rl.close();
+      return;
+    }
+    if (activeController.signal.aborted) {
+      exitCode = 130;
+      rl.close();
+      return;
+    }
+    console.log(dim("\n^C — aborting, press again to exit"));
+    activeController.abort();
+  });
+
+  console.log(dim("输入 /exit 或 Ctrl-D 退出\n"));
+  rl.setPrompt(cyan("> "));
+  rl.prompt();
+
+  try {
+    for await (const line of rl) {
+      const prompt = line.trim();
+      if (!prompt) {
+        if (!inputClosed) rl.prompt();
+        continue;
+      }
+      if (prompt === "/exit" || prompt === "/quit") break;
+
+      context.messages.push(userMessage(prompt));
+      activeController = new AbortController();
+      const result = await runLoop(context, {
+        provider,
+        tools: builtinTools,
+        signal: activeController.signal,
+        onEvent: render,
+      });
+      activeController = undefined;
+
+      if (exitCode !== 0) break;
+      if (result.stopReason === "aborted") {
+        console.log(dim("turn aborted; conversation preserved"));
+      }
+      if (!inputClosed) rl.prompt();
+    }
+  } finally {
+    activeController?.abort();
+    if (!inputClosed) rl.close();
+  }
+
+  return exitCode;
+}
+
+async function main(): Promise<number> {
   const argv = process.argv.slice(2);
 
   if (argv.includes("--version") || argv.includes("-v")) {
     console.log(VERSION);
-    return;
+    return 0;
   }
   if (argv.includes("--help") || argv.includes("-h")) {
     console.log(USAGE);
-    return;
+    return 0;
   }
 
   const prompt = argv.join(" ").trim();
-  if (!prompt) {
-    console.error(USAGE);
-    process.exit(1);
-  }
-
   const config = loadConfig();
   const provider = anthropicMessages({
     ...config,
@@ -125,36 +224,25 @@ async function main(): Promise<void> {
     allowUnsignedThinking: true,
   });
 
-  const controller = new AbortController();
-  let interrupted = false;
-  process.on("SIGINT", () => {
-    if (interrupted) process.exit(130);
-    interrupted = true;
-    console.log(dim("\n^C — aborting, press again to force quit"));
-    controller.abort();
-  });
-
   const context: Context = {
     systemPrompt: SYSTEM_PROMPT,
-    messages: [userMessage(prompt)],
+    messages: [],
   };
 
   console.log(cyan(`ti · ${config.model}\n`));
 
-  const result = await runLoop(context, {
-    provider,
-    tools: builtinTools,
-    signal: controller.signal,
-    onEvent: render,
-  });
+  if (!prompt) return runInteractive(context, provider);
 
-  // 130 = 128 + SIGINT，Ctrl-C 的惯例退出码。脚本里 `ti ... || echo failed`
-  // 要能分清"出错了"和"我自己按了 Ctrl-C"。
-  if (result.stopReason === "aborted") process.exit(130);
-  process.exit(result.stopReason === "error" ? 1 : 0);
+  context.messages.push(userMessage(prompt));
+  return runOneShot(context, provider);
 }
 
-main().catch((err) => {
-  console.error(red(err instanceof Error ? err.stack ?? err.message : String(err)));
-  process.exit(1);
-});
+main().then(
+  (exitCode) => {
+    process.exitCode = exitCode;
+  },
+  (err) => {
+    console.error(red(err instanceof Error ? err.stack ?? err.message : String(err)));
+    process.exitCode = 1;
+  },
+);

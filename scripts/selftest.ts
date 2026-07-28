@@ -125,6 +125,31 @@ async function testBasicFlow() {
   );
 }
 
+async function testMultiTurnConversation() {
+  section("多轮对话上下文");
+
+  const context: Context = { systemPrompt: "test", messages: [] };
+  const requests: string[] = [];
+  let turn = 0;
+  const provider: ModelProvider = {
+    name: "conversation",
+    async complete(request) {
+      requests.push(request.messages.map((m) => m.role).join(","));
+      turn++;
+      return done(`reply ${turn}`);
+    },
+  };
+
+  context.messages.push(userMessage("first"));
+  await runLoop(context, { provider, tools: [] });
+  context.messages.push(userMessage("second"));
+  const result = await runLoop(context, { provider, tools: [] });
+
+  eq("两轮共用同一个 context", roles(context), "user,assistant,user,assistant");
+  eq("第二轮请求携带第一轮历史", requests, ["user", "user,assistant,user"]);
+  eq("最后回答来自第二轮", result.finalText, "reply 2");
+}
+
 // ---------- 2. 中断（这是修过的 bug） ----------
 
 async function testAbortPairsResults() {
@@ -492,6 +517,7 @@ async function main() {
   console.log("\x1b[1mti selftest\x1b[0m");
 
   await testBasicFlow();
+  await testMultiTurnConversation();
   await testAbortPairsResults();
   await testAbortBeforeStart();
   await testBashAbort();

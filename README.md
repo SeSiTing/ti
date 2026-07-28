@@ -14,7 +14,25 @@ npm run build
 cd packages/cli && npm link
 ```
 
-完成后，命令就是 `ti`：
+完成后直接运行 `ti`，进入交互式多轮对话：
+
+```bash
+ti
+```
+
+```text
+ti · qwen3.7-max
+
+> 读一下 package.json，告诉我依赖有哪些
+...
+> 根据刚才的结果，更新 README
+...
+> /exit
+```
+
+同一次交互中的消息、工具调用和结果会保留在上下文里，因此可以继续追问。输入 `/exit`、`/quit` 或按 `Ctrl-D` 退出。
+
+需要执行一次后退出时，直接把 prompt 放在命令后：
 
 ```bash
 ti "读一下 package.json，告诉我依赖有哪些"
@@ -23,6 +41,7 @@ ti "读一下 package.json，告诉我依赖有哪些"
 如果只想在仓库里临时跑一次，不需要 `npm link`：
 
 ```bash
+npm run ti
 npm run ti -- "读一下 package.json，告诉我依赖有哪些"
 ```
 
@@ -95,7 +114,7 @@ packages/core/src/
   index.ts                      # 包边界，唯一对外入口
 packages/cli/src/index.ts       # CLI 入口
 packages/cli/tsup.config.ts     # 打包成单文件 dist/index.js
-scripts/selftest.ts             # 45 项自测，不碰真实 API
+scripts/selftest.ts             # 48 项自测，不碰真实 API
 scripts/probe.ts                # 探测端点能力
 ```
 
@@ -107,7 +126,7 @@ scripts/probe.ts                # 探测端点能力
 npm run build
 ```
 
-产物是 `packages/cli/dist/index.js`，15.8 KB，`core` 直接 bundle 进去。装到 PATH 上之后命令就是 `ti`：
+产物是 `packages/cli/dist/index.js`，17.8 KB，`core` 直接 bundle 进去。装到 PATH 上之后命令就是 `ti`：
 
 ```bash
 cd packages/cli && npm link
@@ -139,7 +158,7 @@ npm 包用 scope 消除重名：`@sesiting/ti`。用户侧的项目名、formula
 npm run selftest
 ```
 
-45 项，零依赖，不消耗 token。覆盖的都是"改坏了不会立刻发现"的地方：中断时 toolResult 是否配平、wire 折叠是否越界、错误如何变成 stopReason。happy path 反而测得最少 —— 它一坏就看得见。
+48 项，零依赖，不消耗 token。覆盖的都是"改坏了不会立刻发现"的地方：多轮上下文是否连续、中断时 toolResult 是否配平、wire 折叠是否越界、错误如何变成 stopReason。happy path 反而测得最少 —— 它一坏就看得见。
 
 ## 探测端点
 
