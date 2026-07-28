@@ -4,7 +4,7 @@
  *   npm run formula            # 用 npm 上的最新版本
  *   npm run formula -- 0.1.0   # 指定版本
  *
- * 输出贴进 SeSiTing/homebrew-tap 的 Formula/ti-coding-agent.rb 即可。
+ * 输出贴进 SeSiTing/homebrew-tap 的 Formula/ti.rb 即可。
  *
  * 为什么不像 siti 那样让 CI 自动写：siti 是 Go，goreleaser 顺手就把 formula
  * 提交回 tap 了。ti 是 npm 包，没有等价工具，而发版频率低到不值得养一条 CI ——
@@ -16,7 +16,7 @@
  */
 import { createHash } from "node:crypto";
 
-const PKG = "ti-coding-agent";
+const PKG = "@sesiting/ti";
 const HOMEPAGE = "https://github.com/SeSiTing/ti";
 
 interface Registry {
@@ -26,7 +26,7 @@ interface Registry {
 
 function formula(version: string, url: string, sha256: string): string {
   return `# 由 \`npm run formula\` 生成，不要手改。
-class TiCodingAgent < Formula
+class Ti < Formula
   desc "极简 coding agent —— 一个 loop、三个工具、零运行时依赖"
   homepage "${HOMEPAGE}"
   url "${url}"
@@ -48,11 +48,13 @@ end`;
 }
 
 async function main(): Promise<void> {
-  const res = await fetch(`https://registry.npmjs.org/${PKG}`);
+  const res = await fetch(
+    `https://registry.npmjs.org/${encodeURIComponent(PKG)}`,
+  );
   if (!res.ok) {
     console.error(
       res.status === 404
-        ? `${PKG} 还没发布到 npm。先 \`npm publish\`，再跑这个。`
+        ? `${PKG} 还没发布到 npm。先 \`npm publish --access public\`，再跑这个。`
         : `registry 返回 ${res.status}`,
     );
     process.exit(1);

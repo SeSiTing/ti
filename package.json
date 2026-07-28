@@ -8,7 +8,7 @@
   ],
   "scripts": {
     "ti": "tsx packages/cli/src/index.ts",
-    "build": "npm run build -w ti-coding-agent",
+    "build": "npm run build -w @sesiting/ti",
     "typecheck": "tsc --noEmit",
     "selftest": "tsx scripts/selftest.ts",
     "probe": "tsx scripts/probe.ts",
