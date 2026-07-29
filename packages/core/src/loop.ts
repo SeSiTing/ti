@@ -9,6 +9,7 @@ import type {
   ToolCallContent,
   ToolExecutionResult,
   ToolResultMessage,
+  Usage,
 } from "./types.js";
 
 export interface LoopOptions {
@@ -26,6 +27,8 @@ export interface LoopResult {
   turns: number;
   /** 最后一条 assistant 消息的纯文本，便于调用方直接用 */
   finalText: string;
+  /** 本次调用内所有 assistant 响应的 usage 累加。provider 不报就停在 0 */
+  usage: Usage;
 }
 
 /**
@@ -49,11 +52,12 @@ export async function runLoop(
   const toolMap = new Map(tools.map((t) => [t.definition.name, t]));
   const toolDefs = tools.map((t) => t.definition);
 
+  const usage: Usage = { inputTokens: 0, outputTokens: 0 };
   let turns = 0;
 
   while (true) {
-    if (signal?.aborted) return finish(context, "aborted", turns, onEvent);
-    if (turns >= maxTurns) return finish(context, "length", turns, onEvent);
+    if (signal?.aborted) return finish(context, "aborted", turns, usage, onEvent);
+    if (turns >= maxTurns) return finish(context, "length", turns, usage, onEvent);
 
     turns++;
     onEvent?.({ type: "turnStart", turn: turns });
@@ -69,7 +73,8 @@ export async function runLoop(
         signal,
       );
     } catch (err) {
-      if (signal?.aborted) return finish(context, "aborted", turns, onEvent);
+      // 中断落在模型调用里：这一轮没有 assistant 响应，也就没有 turnEnd 可发。
+      if (signal?.aborted) return finish(context, "aborted", turns, usage, onEvent);
       assistant = {
         role: "assistant",
         content: [{ type: "text", text: errorText(err) }],
@@ -78,10 +83,12 @@ export async function runLoop(
     }
 
     context.messages.push(assistant);
+    addUsage(usage, assistant.usage);
     onEvent?.({ type: "assistant", message: assistant });
 
     if (assistant.stopReason === "error" || assistant.stopReason === "aborted") {
-      return finish(context, assistant.stopReason, turns, onEvent);
+      endTurn(onEvent, turns, assistant, []);
+      return finish(context, assistant.stopReason, turns, usage, onEvent);
     }
 
     const calls = assistant.content.filter(
@@ -89,8 +96,11 @@ export async function runLoop(
     );
 
     if (calls.length === 0) {
-      return finish(context, assistant.stopReason, turns, onEvent);
+      endTurn(onEvent, turns, assistant, []);
+      return finish(context, assistant.stopReason, turns, usage, onEvent);
     }
+
+    const results: ToolResultMessage[] = [];
 
     // 响应撞上 max_tokens 时，最后一个 toolCall 的参数很可能是残缺的 ——
     // 而残缺的 JSON 未必解析失败：少一个 key、路径只剩半截，照样能过 schema。
@@ -106,8 +116,9 @@ export async function runLoop(
           arguments: call.arguments,
         });
         onEvent?.({ type: "toolEnd", id: call.id, name: call.name, result });
-        context.messages.push(toolResult(call, result));
+        results.push(appendResult(context, call, result));
       }
+      endTurn(onEvent, turns, assistant, results);
       continue;
     }
 
@@ -121,7 +132,7 @@ export async function runLoop(
     for (const call of calls) {
       if (aborted || signal?.aborted) {
         aborted = true;
-        context.messages.push(toolResult(call, ABORTED_RESULT));
+        results.push(appendResult(context, call, ABORTED_RESULT));
         continue;
       }
 
@@ -135,11 +146,13 @@ export async function runLoop(
       const result = await executeTool(toolMap, call, signal);
 
       onEvent?.({ type: "toolEnd", id: call.id, name: call.name, result });
-      context.messages.push(toolResult(call, result));
+      results.push(appendResult(context, call, result));
     }
 
+    endTurn(onEvent, turns, assistant, results);
+
     if (aborted || signal?.aborted) {
-      return finish(context, "aborted", turns, onEvent);
+      return finish(context, "aborted", turns, usage, onEvent);
     }
   }
 }
@@ -163,17 +176,30 @@ function truncatedResult(call: ToolCallContent): ToolExecutionResult {
   };
 }
 
-function toolResult(
+/** 造一条 toolResult 追加进 context，并返回它以便收进本轮产物 */
+function appendResult(
+  context: Context,
   call: ToolCallContent,
   result: ToolExecutionResult,
 ): ToolResultMessage {
-  return {
+  const message: ToolResultMessage = {
     role: "toolResult",
     toolCallId: call.id,
     toolName: call.name,
     content: [{ type: "text", text: result.text }],
     isError: result.isError,
   };
+  context.messages.push(message);
+  return message;
+}
+
+function endTurn(
+  onEvent: EventHandler | undefined,
+  turn: number,
+  message: AssistantMessage,
+  toolResults: ToolResultMessage[],
+): void {
+  onEvent?.({ type: "turnEnd", turn, message, toolResults });
 }
 
 async function executeTool(
@@ -193,14 +219,29 @@ async function executeTool(
   }
 }
 
+function addUsage(total: Usage, delta: Usage | undefined): void {
+  if (!delta) return;
+  total.inputTokens += delta.inputTokens;
+  total.outputTokens += delta.outputTokens;
+  // 缓存字段是可选的：provider 不报就别凭空造出一个 0，那会让
+  // "没有缓存信息"和"缓存命中 0"变得无法区分。
+  if (delta.cacheReadTokens !== undefined) {
+    total.cacheReadTokens = (total.cacheReadTokens ?? 0) + delta.cacheReadTokens;
+  }
+  if (delta.cacheWriteTokens !== undefined) {
+    total.cacheWriteTokens = (total.cacheWriteTokens ?? 0) + delta.cacheWriteTokens;
+  }
+}
+
 function finish(
   context: Context,
   stopReason: StopReason,
   turns: number,
+  usage: Usage,
   onEvent?: EventHandler,
 ): LoopResult {
-  onEvent?.({ type: "done", reason: stopReason, turns });
-  return { context, stopReason, turns, finalText: lastText(context) };
+  onEvent?.({ type: "done", reason: stopReason, turns, usage });
+  return { context, stopReason, turns, finalText: lastText(context), usage };
 }
 
 function lastText(context: Context): string {

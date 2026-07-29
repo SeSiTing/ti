@@ -98,8 +98,14 @@ function render(event: LoopEvent): void {
       break;
     }
     case "done": {
-      const usage = event.reason === "stop" ? "" : ` (${event.reason})`;
-      console.log(dim(`\n— ${event.turns} turns${usage}`));
+      const reason = event.reason === "stop" ? "" : ` (${event.reason})`;
+      const { inputTokens, outputTokens } = event.usage;
+      // 端点不报 usage 时全是 0，那就别占一行位置。
+      const tokens =
+        inputTokens + outputTokens > 0
+          ? ` · ${inputTokens} in / ${outputTokens} out`
+          : "";
+      console.log(dim(`\n— ${event.turns} turns${reason}${tokens}`));
       break;
     }
   }

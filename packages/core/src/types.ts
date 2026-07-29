@@ -110,15 +110,25 @@ export interface ModelProvider {
 }
 
 // ---------- Event ----------
-// 第一版非流式，事件只用于 CLI 展示进度。
-// 加流式时在这里扩 text_start/text_delta/text_end，不动 Message 类型。
+// 第一版非流式。加流式时在这里扩 text_start/text_delta/text_end，不动 Message 类型。
+//
+// turn 的定义：一次 assistant 响应，加上它引发的全部工具调用与结果。
+// turnEnd 携带这一轮的完整产物 —— 压缩、持久化、撤销、成本归属都需要
+// "指着某一轮说它产出了什么"这个锚点，光有轮次序号做不到。
+// 唯一没有 turnEnd 的情况是中断落在模型调用里：那一轮没有 assistant 响应。
 
 export type LoopEvent =
   | { type: "turnStart"; turn: number }
   | { type: "assistant"; message: AssistantMessage }
   | { type: "toolStart"; id: string; name: string; arguments: Record<string, unknown> }
   | { type: "toolEnd"; id: string; name: string; result: ToolExecutionResult }
-  | { type: "done"; reason: StopReason; turns: number };
+  | {
+      type: "turnEnd";
+      turn: number;
+      message: AssistantMessage;
+      toolResults: ToolResultMessage[];
+    }
+  | { type: "done"; reason: StopReason; turns: number; usage: Usage };
 
 export type EventHandler = (event: LoopEvent) => void;
 

@@ -13,6 +13,7 @@ import {
   userMessage,
   type AssistantMessage,
   type Context,
+  type LoopEvent,
   type ModelProvider,
   type ToolCallContent,
 } from "ti-agent-core";
@@ -391,7 +392,129 @@ async function testMaxTurns() {
   eq("以 length 结束", result.stopReason, "length");
 }
 
-// ---------- 4. wire 转换（adapter 的核心职责） ----------
+// ---------- 4. turn 边界与计量 ----------
+
+async function testTurnEndCarriesResults() {
+  section("turnEnd 携带本轮产物");
+
+  const events: LoopEvent[] = [];
+  const result = await runLoop(ctx(), {
+    provider: scripted(
+      assistant([call("t1", "bash", { command: "echo a" })]),
+      done("收工"),
+    ),
+    tools: builtinTools,
+    onEvent: (e) => events.push(e),
+  });
+
+  // 这一条顶三条：turnEnd 必须落在工具结果之后、done 之前，
+  // 顺序错了消费者就没法在"这一轮结束"的时机拿到完整产物。
+  eq(
+    "事件顺序",
+    events.map((e) => e.type).join(","),
+    "turnStart,assistant,toolStart,toolEnd,turnEnd,turnStart,assistant,turnEnd,done",
+  );
+
+  const turnEnds = events.filter(
+    (e): e is Extract<LoopEvent, { type: "turnEnd" }> => e.type === "turnEnd",
+  );
+  eq("turn 序号与 turnStart 对齐", turnEnds.map((e) => e.turn), [1, 2]);
+  eq("第一轮带出 1 条工具结果", turnEnds[0]!.toolResults.length, 1);
+  eq("第二轮没有工具调用", turnEnds[1]!.toolResults.length, 0);
+  check(
+    "带的是 context 里那一条本身，不是拷贝",
+    turnEnds[0]!.toolResults[0] === result.context.messages[2],
+  );
+  check(
+    "带着本轮的 assistant 消息",
+    turnEnds[1]!.message === result.context.messages[3],
+  );
+}
+
+async function testTurnEndOnEarlyExit() {
+  section("提前结束的轮次也要收口");
+
+  const errEvents: LoopEvent[] = [];
+  await runLoop(ctx(), {
+    provider: {
+      name: "boom",
+      async complete() {
+        throw new Error("HTTP 500");
+      },
+    },
+    tools: [],
+    onEvent: (e) => errEvents.push(e),
+  });
+  eq(
+    "provider 报错的轮次仍有 turnEnd",
+    errEvents.map((e) => e.type).join(","),
+    "turnStart,assistant,turnEnd,done",
+  );
+
+  // 中断落在模型调用里是唯一的例外：那一轮压根没有 assistant 响应。
+  const controller = new AbortController();
+  const abortEvents: LoopEvent[] = [];
+  await runLoop(ctx(), {
+    provider: {
+      name: "slow",
+      async complete() {
+        controller.abort();
+        throw new Error("aborted");
+      },
+    },
+    tools: [],
+    signal: controller.signal,
+    onEvent: (e) => abortEvents.push(e),
+  });
+  eq(
+    "中断在模型调用中：没有 assistant 就没有 turnEnd",
+    abortEvents.map((e) => e.type).join(","),
+    "turnStart,done",
+  );
+}
+
+async function testUsageAccumulates() {
+  section("usage 跨轮累计");
+
+  let n = 0;
+  const provider: ModelProvider = {
+    name: "metered",
+    async complete() {
+      n++;
+      return n === 1
+        ? {
+            ...assistant([call("t1", "bash", { command: "true" })]),
+            usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 5 },
+          }
+        : { ...done("ok"), usage: { inputTokens: 300, outputTokens: 40 } };
+    },
+  };
+
+  const result = await runLoop(ctx(), { provider, tools: builtinTools });
+
+  eq("inputTokens 累加", result.usage.inputTokens, 400);
+  eq("outputTokens 累加", result.usage.outputTokens, 60);
+  eq("缓存读命中累加", result.usage.cacheReadTokens, 5);
+  // 没报过的字段保持 undefined —— 补成 0 会让"没有缓存信息"和
+  // "缓存命中 0"变得无法区分。
+  eq("provider 没报的缓存字段不凭空造", result.usage.cacheWriteTokens, undefined);
+
+  const silent = await runLoop(ctx(), { provider: scripted(done("hi")), tools: [] });
+  eq("provider 完全不报 usage 就停在 0", silent.usage, {
+    inputTokens: 0,
+    outputTokens: 0,
+  });
+
+  const events: LoopEvent[] = [];
+  await runLoop(ctx(), { provider: scripted(done("hi")), tools: [], onEvent: (e) => events.push(e) });
+  const last = events[events.length - 1];
+  check(
+    "done 事件带着总账",
+    last?.type === "done" && last.usage.inputTokens === 0 && last.turns === 1,
+  );
+}
+
+// ---------- 5. wire 转换（adapter 的核心职责） ----------
 
 let lastBody: any = null;
 
@@ -590,6 +713,9 @@ async function main() {
   await testToolThrows();
   await testTruncatedToolCalls();
   await testMaxTurns();
+  await testTurnEndCarriesResults();
+  await testTurnEndOnEarlyExit();
+  await testUsageAccumulates();
   await testWireFolding();
   await testWireBlocks();
   await testHttpError();
