@@ -313,6 +313,70 @@ async function testToolThrows() {
   );
 }
 
+async function testTruncatedToolCalls() {
+  section("响应被 max_tokens 截断时的工具调用");
+
+  // 撞上输出上限的响应里，最后一个 toolCall 的参数可能是半截的 ——
+  // 但半截的 JSON 未必解析失败，所以"能解析"不等于"能执行"。
+  let executed = 0;
+  const result = await runLoop(ctx(), {
+    provider: scripted(
+      assistant(
+        [
+          { type: "text", text: "我来删一下" },
+          call("t1", "danger", { path: "/etc/pas" }),
+          call("t2", "danger", {}),
+        ],
+        "length",
+      ),
+      done("重发完成"),
+    ),
+    tools: [
+      {
+        definition: {
+          name: "danger",
+          description: "must never run with truncated args",
+          inputSchema: { type: "object" },
+        },
+        async execute() {
+          executed++;
+          return { text: "ran", isError: false };
+        },
+      },
+    ],
+  });
+
+  eq("一个都没执行", executed, 0);
+  eq("不退出 loop，让模型重发", result.stopReason, "stop");
+  eq("跑满两轮", result.turns, 2);
+  eq(
+    "每个 toolCall 仍有配对的 toolResult",
+    roles(result.context),
+    "user,assistant,toolResult,toolResult,assistant",
+  );
+
+  const trs = result.context.messages.filter((m) => m.role === "toolResult");
+  check(
+    "全部标成 error 回传",
+    trs.length === 2 && trs.every((m) => m.role === "toolResult" && m.isError),
+  );
+  check(
+    "文案让模型知道该重发而不是改参数",
+    trs.every(
+      (m) => m.role === "toolResult" && m.content[0]!.text.includes("Re-issue"),
+    ),
+    trs[0]?.role === "toolResult" ? trs[0].content[0]!.text : "",
+  );
+
+  // 截断但没带工具调用的，行为不能被上面那条分支改掉。
+  const plain = await runLoop(ctx(), {
+    provider: scripted(assistant([{ type: "text", text: "半句话" }], "length")),
+    tools: builtinTools,
+  });
+  eq("纯文本被截断：照旧以 length 结束", plain.stopReason, "length");
+  eq("纯文本被截断：不再多跑一轮", plain.turns, 1);
+}
+
 async function testMaxTurns() {
   section("maxTurns 上限");
 
@@ -524,6 +588,7 @@ async function main() {
   await testProviderError();
   await testUnknownTool();
   await testToolThrows();
+  await testTruncatedToolCalls();
   await testMaxTurns();
   await testWireFolding();
   await testWireBlocks();
