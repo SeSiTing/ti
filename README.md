@@ -16,20 +16,20 @@
 </div>
 
 > [!NOTE]
-> `ti` 目前处于 `0.0.x` 学习阶段，已经可以完成多轮对话、读取和修改文件、执行命令。暂未发布 Homebrew，当前请从源码安装。
+> `ti` 目前处于 `0.0.x` 学习阶段，已经可以流式完成多轮对话、读取和修改文件、执行命令。暂未发布 Homebrew，当前请从源码安装。
 
 ```text
 $ ti
 
 ti · qwen3.7-max
 
-> 读一下 package.json，告诉我依赖有哪些
+› 读一下 package.json，告诉我依赖有哪些
   ⚙ read_file {"path":"package.json"}
-这个项目使用 TypeScript、tsx 和 tsup……
+● 这个项目使用 TypeScript、tsx 和 tsup……
 
-> 根据刚才的结果，更新 README
+› 根据刚才的结果，更新 README
   ⚙ write_file {"path":"README.md", ...}
-README 已更新。
+● README 已更新。
 ```
 
 ## 为什么做 ti
@@ -114,6 +114,8 @@ npm run ti -- "读一下 package.json"
 
 同时支持：
 
+- 基于 SSE 的真实文本流式输出
+- `› 用户` / `● AI` 的终端角色区分
 - 交互式多轮上下文与一次性任务
 - 一次模型响应中的多个工具调用
 - `AbortSignal` 中断和完整上下文收尾
@@ -152,7 +154,7 @@ packages/
         └── index.ts                 # core 唯一公开入口
 
 scripts/
-├── selftest.ts                      # 48 项离线自测
+├── selftest.ts                      # 离线自测
 ├── probe.ts                         # 模型端点能力探测
 └── formula.ts                       # Homebrew Formula 生成器
 ```
@@ -184,7 +186,7 @@ scripts/
 ```bash
 npm run ti          # 从源码运行 CLI
 npm run typecheck   # 类型检查
-npm run selftest    # 48 项离线自测，不调用真实模型
+npm run selftest    # 离线自测，不调用真实模型
 npm run build       # 构建单文件 CLI
 npm run probe       # 探测真实模型端点
 ```
@@ -214,7 +216,7 @@ npm run selftest
 
 ## 当前边界
 
-第一阶段刻意不做：流式、持久化、沙箱、审批、MCP、子 agent、steering 和上下文压缩。它们会在核心抽象稳定后逐步加入。
+第一阶段刻意不做：持久化、沙箱、审批、MCP、子 agent、steering 和上下文压缩。它们会在核心抽象稳定后逐步加入。
 
 当前已知限制：
 

@@ -101,16 +101,26 @@ export interface ModelRequest {
   tools: ToolDefinition[];
 }
 
+/** provider 在完整消息返回前发出的可见文本增量。 */
+export type ModelStreamEvent =
+  | { type: "textStart" }
+  | { type: "textDelta"; text: string }
+  | { type: "textEnd" };
+
+export type ModelEventHandler = (event: ModelStreamEvent) => void;
+
 export interface ModelProvider {
   readonly name: string;
   complete(
     request: ModelRequest,
     signal?: AbortSignal,
+    onEvent?: ModelEventHandler,
   ): Promise<AssistantMessage>;
 }
 
 // ---------- Event ----------
-// 第一版非流式。加流式时在这里扩 text_start/text_delta/text_end，不动 Message 类型。
+// 流式只增加事件，不改变 Message。provider 仍然在结束时返回一条完整的
+// AssistantMessage，供上下文持久化、续跑和工具调用使用。
 //
 // turn 的定义：一次 assistant 响应，加上它引发的全部工具调用与结果。
 // turnEnd 携带这一轮的完整产物 —— 压缩、持久化、撤销、成本归属都需要
@@ -119,6 +129,7 @@ export interface ModelProvider {
 
 export type LoopEvent =
   | { type: "turnStart"; turn: number }
+  | ModelStreamEvent
   | { type: "assistant"; message: AssistantMessage }
   | { type: "toolStart"; id: string; name: string; arguments: Record<string, unknown> }
   | { type: "toolEnd"; id: string; name: string; result: ToolExecutionResult }

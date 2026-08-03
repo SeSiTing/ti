@@ -2,6 +2,7 @@ import type {
   AssistantContent,
   AssistantMessage,
   Message,
+  ModelEventHandler,
   ModelProvider,
   ModelRequest,
   StopReason,
@@ -44,7 +45,11 @@ export function anthropicMessages(
   return {
     name: `anthropic-messages:${options.model}`,
 
-    async complete(request: ModelRequest, signal?: AbortSignal) {
+    async complete(
+      request: ModelRequest,
+      signal?: AbortSignal,
+      onEvent?: ModelEventHandler,
+    ) {
       const body: Record<string, unknown> = {
         model: options.model,
         max_tokens: maxTokens,
@@ -61,10 +66,12 @@ export function anthropicMessages(
           input_schema: t.inputSchema,
         }));
       }
+      if (onEvent) body.stream = true;
 
       const res = await fetch(`${options.baseUrl}/v1/messages`, {
         method: "POST",
         headers: {
+          accept: onEvent ? "text/event-stream" : "application/json",
           "content-type": "application/json",
           "x-api-key": options.apiKey,
           "anthropic-version": "2023-06-01",
@@ -78,6 +85,8 @@ export function anthropicMessages(
         const detail = await res.text().catch(() => "");
         throw new Error(`HTTP ${res.status} ${res.statusText}\n${detail}`);
       }
+
+      if (onEvent) return fromWireStream(res, onEvent);
 
       const json = (await res.json()) as WireResponse;
       return fromWireResponse(json);
@@ -183,6 +192,283 @@ interface WireResponse {
     cache_read_input_tokens?: number;
     cache_creation_input_tokens?: number;
   };
+}
+
+interface StreamBlock {
+  content: AssistantContent;
+  emitsText: boolean;
+  partialJson?: string;
+  initialInput?: Record<string, unknown>;
+}
+
+async function fromWireStream(
+  response: Response,
+  onEvent: ModelEventHandler,
+): Promise<AssistantMessage> {
+  if (!response.body) throw new Error("stream response has no body");
+
+  const blocks = new Map<number, StreamBlock>();
+  let stopReason: StopReason = "stop";
+  let usage: Usage | undefined;
+  let messageStart: unknown;
+  let messageDelta: unknown;
+  let stopped = false;
+
+  for await (const event of readSse(response.body)) {
+    switch (event.type) {
+      case "message_start": {
+        messageStart = event.message;
+        const message = asRecord(event.message);
+        usage = mergeUsage(usage, asRecord(message.usage));
+        break;
+      }
+      case "content_block_start": {
+        const index = Number(event.index);
+        const wire = asRecord(event.content_block);
+        const type = String(wire.type ?? "unknown");
+
+        if (type === "text") {
+          const text = String(wire.text ?? "");
+          blocks.set(index, {
+            content: { type: "text", text },
+            emitsText: true,
+          });
+          onEvent({ type: "textStart" });
+          if (text) onEvent({ type: "textDelta", text });
+          break;
+        }
+
+        if (type === "thinking") {
+          blocks.set(index, {
+            content: {
+              type: "thinking",
+              thinking: String(wire.thinking ?? ""),
+              signature: wire.signature ? String(wire.signature) : undefined,
+            },
+            emitsText: false,
+          });
+          break;
+        }
+
+        if (type === "tool_use") {
+          blocks.set(index, {
+            content: {
+              type: "toolCall",
+              id: String(wire.id ?? ""),
+              name: String(wire.name ?? ""),
+              arguments: {},
+            },
+            emitsText: false,
+            partialJson: "",
+            initialInput: asRecord(wire.input),
+          });
+          break;
+        }
+
+        const text = `[unsupported block: ${type}]`;
+        blocks.set(index, {
+          content: { type: "text", text },
+          emitsText: true,
+        });
+        onEvent({ type: "textStart" });
+        onEvent({ type: "textDelta", text });
+        break;
+      }
+      case "content_block_delta": {
+        const block = blocks.get(Number(event.index));
+        if (!block) break;
+        const delta = asRecord(event.delta);
+
+        if (delta.type === "text_delta" && block.content.type === "text") {
+          const text = String(delta.text ?? "");
+          block.content.text += text;
+          if (text) onEvent({ type: "textDelta", text });
+        } else if (
+          delta.type === "thinking_delta" &&
+          block.content.type === "thinking"
+        ) {
+          block.content.thinking += String(delta.thinking ?? "");
+        } else if (
+          delta.type === "signature_delta" &&
+          block.content.type === "thinking"
+        ) {
+          block.content.signature =
+            (block.content.signature ?? "") + String(delta.signature ?? "");
+        } else if (
+          delta.type === "input_json_delta" &&
+          block.content.type === "toolCall"
+        ) {
+          block.partialJson =
+            (block.partialJson ?? "") + String(delta.partial_json ?? "");
+        }
+        break;
+      }
+      case "content_block_stop": {
+        const block = blocks.get(Number(event.index));
+        if (block?.emitsText) onEvent({ type: "textEnd" });
+        break;
+      }
+      case "message_delta": {
+        messageDelta = event;
+        const delta = asRecord(event.delta);
+        stopReason = mapStopReason(
+          delta.stop_reason === undefined
+            ? undefined
+            : String(delta.stop_reason),
+        );
+        usage = mergeUsage(usage, asRecord(event.usage));
+        break;
+      }
+      case "message_stop":
+        stopped = true;
+        break;
+      case "error": {
+        const error = asRecord(event.error);
+        throw new Error(
+          `${String(error.type ?? "stream_error")}: ${String(error.message ?? "unknown error")}`,
+        );
+      }
+      case "ping":
+        break;
+      default:
+        // Anthropic 明确允许未来增加事件类型；未知事件忽略，不能打断流。
+        break;
+    }
+  }
+
+  if (!stopped) throw new Error("stream ended before message_stop");
+
+  const content = [...blocks.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([, block]) => finalizeStreamBlock(block, stopReason));
+
+  return {
+    role: "assistant",
+    content,
+    stopReason,
+    usage,
+    // 不保留每个文本 delta，避免 raw 把完整回复再复制一遍。
+    raw: { messageStart, messageDelta },
+  };
+}
+
+function finalizeStreamBlock(
+  block: StreamBlock,
+  stopReason: StopReason,
+): AssistantContent {
+  if (block.content.type !== "toolCall") return block.content;
+
+  const json = block.partialJson?.trim();
+  if (!json) {
+    block.content.arguments = block.initialInput ?? {};
+    return block.content;
+  }
+
+  try {
+    const parsed = JSON.parse(json) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("tool input must be a JSON object");
+    }
+    block.content.arguments = parsed as Record<string, unknown>;
+  } catch (err) {
+    // max_tokens 截断时参数本来就可能残缺；loop 会拒绝执行整批工具调用。
+    if (stopReason === "length") {
+      block.content.arguments = {};
+    } else {
+      throw new Error(
+        `invalid streamed tool input for ${block.content.name}: ${errorText(err)}`,
+      );
+    }
+  }
+  return block.content;
+}
+
+async function* readSse(
+  body: NonNullable<Response["body"]>,
+): AsyncGenerator<Record<string, unknown>> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+
+      while (true) {
+        const boundary = /\r?\n\r?\n/.exec(buffer);
+        if (!boundary || boundary.index === undefined) break;
+        const block = buffer.slice(0, boundary.index);
+        buffer = buffer.slice(boundary.index + boundary[0].length);
+        const event = parseSseBlock(block);
+        if (event) yield event;
+      }
+
+      if (done) break;
+    }
+
+    const event = parseSseBlock(buffer);
+    if (event) yield event;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function parseSseBlock(block: string): Record<string, unknown> | undefined {
+  const lines = block.split(/\r?\n/);
+  const data = lines
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.slice(5).replace(/^ /, ""))
+    .join("\n");
+  // 百炼文档中的示例省略了 SSE 的 data: 前缀；兼容单个裸 JSON 块。
+  const payload = data || block.trim();
+  if (!payload || payload === "[DONE]" || !payload.startsWith("{")) {
+    return undefined;
+  }
+  return JSON.parse(payload) as Record<string, unknown>;
+}
+
+function asRecord(value: unknown): Record<string, any> {
+  return value && typeof value === "object"
+    ? value as Record<string, any>
+    : {};
+}
+
+function mergeUsage(
+  current: Usage | undefined,
+  wire: Record<string, unknown>,
+): Usage | undefined {
+  if (Object.keys(wire).length === 0) return current;
+  const next: Usage = {
+    inputTokens: numberOr(wire.input_tokens, current?.inputTokens ?? 0),
+    outputTokens: numberOr(wire.output_tokens, current?.outputTokens ?? 0),
+  };
+  const cacheRead = optionalNumber(
+    wire.cache_read_input_tokens,
+    current?.cacheReadTokens,
+  );
+  const cacheWrite = optionalNumber(
+    wire.cache_creation_input_tokens,
+    current?.cacheWriteTokens,
+  );
+  if (cacheRead !== undefined) next.cacheReadTokens = cacheRead;
+  if (cacheWrite !== undefined) next.cacheWriteTokens = cacheWrite;
+  return next;
+}
+
+function numberOr(value: unknown, fallback: number): number {
+  return typeof value === "number" ? value : fallback;
+}
+
+function optionalNumber(
+  value: unknown,
+  fallback: number | undefined,
+): number | undefined {
+  return typeof value === "number" ? value : fallback;
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 function fromWireResponse(json: WireResponse): AssistantMessage {

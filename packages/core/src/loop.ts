@@ -71,6 +71,7 @@ export async function runLoop(
           tools: toolDefs,
         },
         signal,
+        onEvent,
       );
     } catch (err) {
       // 中断落在模型调用里：这一轮没有 assistant 响应，也就没有 turnEnd 可发。

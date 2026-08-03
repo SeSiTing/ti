@@ -69,47 +69,112 @@ function loadConfig(): Config {
   };
 }
 
-const dim = (s: string) => `\x1b[2m${s}\x1b[0m`;
-const cyan = (s: string) => `\x1b[36m${s}\x1b[0m`;
-const red = (s: string) => `\x1b[31m${s}\x1b[0m`;
+const colorEnabled = Boolean(
+  process.stdout.isTTY && !("NO_COLOR" in process.env),
+);
+const color = (code: number, s: string) =>
+  colorEnabled ? `\x1b[${code}m${s}\x1b[0m` : s;
+const dim = (s: string) => color(2, s);
+const cyan = (s: string) => color(36, s);
+const green = (s: string) => color(32, s);
+const red = (s: string) => color(31, s);
+const userPrompt = colorEnabled ? "\x1b[36m› " : "› ";
+const resetColor = colorEnabled ? "\x1b[0m" : "";
 
-function render(event: LoopEvent): void {
-  switch (event.type) {
-    case "assistant": {
-      const parts = event.message.content;
-      for (const part of parts) {
-        if (part.type === "text" && part.text.trim()) {
-          console.log(part.text);
+function createRenderer(): (event: LoopEvent) => void {
+  let streamedText = false;
+  let streamLineOpen = false;
+  let waiting = false;
+
+  const clearWaiting = () => {
+    if (!waiting) return;
+    process.stdout.write("\r\x1b[2K");
+    waiting = false;
+  };
+
+  const closeStreamLine = () => {
+    if (!streamLineOpen) return;
+    process.stdout.write("\n");
+    streamLineOpen = false;
+  };
+
+  const startStreamLine = () => {
+    clearWaiting();
+    process.stdout.write(`${green("●")} `);
+    streamedText = true;
+    streamLineOpen = true;
+  };
+
+  return (event: LoopEvent): void => {
+    switch (event.type) {
+      case "turnStart": {
+        streamedText = false;
+        streamLineOpen = false;
+        if (process.stdout.isTTY) {
+          process.stdout.write(dim("  … waiting"));
+          waiting = true;
         }
+        break;
       }
-      break;
-    }
-    case "toolStart": {
-      const preview = JSON.stringify(event.arguments);
-      const short = preview.length > 120 ? `${preview.slice(0, 120)}…` : preview;
-      console.log(dim(`  ⚙ ${event.name} ${short}`));
-      break;
-    }
-    case "toolEnd": {
-      if (event.result.isError) {
-        const firstLine = event.result.text.split("\n")[0] ?? "";
-        console.log(red(`  ✗ ${firstLine}`));
+      case "textStart":
+        startStreamLine();
+        break;
+      case "textDelta":
+        if (!streamLineOpen) startStreamLine();
+        process.stdout.write(event.text);
+        break;
+      case "textEnd":
+        closeStreamLine();
+        break;
+      case "assistant": {
+        clearWaiting();
+        closeStreamLine();
+        if (streamedText && event.message.stopReason !== "error") break;
+        const text = event.message.content
+          .filter((part) => part.type === "text" && part.text.trim())
+          .map((part) => part.type === "text" ? part.text : "")
+          .join("\n");
+        if (text) {
+          const marker = event.message.stopReason === "error"
+            ? red("●")
+            : green("●");
+          console.log(`${marker} ${text}`);
+        }
+        break;
       }
-      break;
+      case "toolStart": {
+        clearWaiting();
+        closeStreamLine();
+        const preview = JSON.stringify(event.arguments);
+        const short = preview.length > 120 ? `${preview.slice(0, 120)}…` : preview;
+        console.log(dim(`  ⚙ ${event.name} ${short}`));
+        break;
+      }
+      case "toolEnd": {
+        if (event.result.isError) {
+          const firstLine = event.result.text.split("\n")[0] ?? "";
+          console.log(red(`  ✗ ${firstLine}`));
+        }
+        break;
+      }
+      case "done": {
+        clearWaiting();
+        closeStreamLine();
+        const reason = event.reason === "stop" ? "" : ` (${event.reason})`;
+        const { inputTokens, outputTokens } = event.usage;
+        // 端点不报 usage 时全是 0，那就别占一行位置。
+        const tokens =
+          inputTokens + outputTokens > 0
+            ? ` · ${inputTokens} in / ${outputTokens} out`
+            : "";
+        console.log(dim(`\n— ${event.turns} turns${reason}${tokens}`));
+        break;
+      }
     }
-    case "done": {
-      const reason = event.reason === "stop" ? "" : ` (${event.reason})`;
-      const { inputTokens, outputTokens } = event.usage;
-      // 端点不报 usage 时全是 0，那就别占一行位置。
-      const tokens =
-        inputTokens + outputTokens > 0
-          ? ` · ${inputTokens} in / ${outputTokens} out`
-          : "";
-      console.log(dim(`\n— ${event.turns} turns${reason}${tokens}`));
-      break;
-    }
-  }
+  };
 }
+
+const render = createRenderer();
 
 async function runOneShot(
   context: Context,
@@ -173,11 +238,12 @@ async function runInteractive(
   });
 
   console.log(dim("输入 /exit 或 Ctrl-D 退出\n"));
-  rl.setPrompt(cyan("> "));
+  rl.setPrompt(userPrompt);
   rl.prompt();
 
   try {
     for await (const line of rl) {
+      process.stdout.write(resetColor);
       const prompt = line.trim();
       if (!prompt) {
         if (!inputClosed) rl.prompt();
@@ -202,6 +268,7 @@ async function runInteractive(
       if (!inputClosed) rl.prompt();
     }
   } finally {
+    process.stdout.write(resetColor);
     activeController?.abort();
     if (!inputClosed) rl.close();
   }
@@ -239,6 +306,7 @@ async function main(): Promise<number> {
 
   if (!prompt) return runInteractive(context, provider);
 
+  console.log(`${cyan(`› ${prompt}`)}\n`);
   context.messages.push(userMessage(prompt));
   return runOneShot(context, provider);
 }

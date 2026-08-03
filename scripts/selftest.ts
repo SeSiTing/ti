@@ -15,6 +15,7 @@ import {
   type Context,
   type LoopEvent,
   type ModelProvider,
+  type ModelStreamEvent,
   type ToolCallContent,
 } from "@sesiting/ti-agent-core";
 
@@ -149,6 +150,36 @@ async function testMultiTurnConversation() {
   eq("两轮共用同一个 context", roles(context), "user,assistant,user,assistant");
   eq("第二轮请求携带第一轮历史", requests, ["user", "user,assistant,user"]);
   eq("最后回答来自第二轮", result.finalText, "reply 2");
+}
+
+async function testLoopStreamingEvents() {
+  section("流式文本事件");
+
+  const events: LoopEvent[] = [];
+  const provider: ModelProvider = {
+    name: "streaming",
+    async complete(_request, _signal, onEvent) {
+      onEvent?.({ type: "textStart" });
+      onEvent?.({ type: "textDelta", text: "你" });
+      onEvent?.({ type: "textDelta", text: "好" });
+      onEvent?.({ type: "textEnd" });
+      return done("你好");
+    },
+  };
+
+  const result = await runLoop(ctx(), {
+    provider,
+    tools: [],
+    onEvent: (event) => events.push(event),
+  });
+
+  eq(
+    "增量先于完整 assistant 消息",
+    events.map((event) => event.type).join(","),
+    "turnStart,textStart,textDelta,textDelta,textEnd,assistant,turnEnd,done",
+  );
+  eq("完整回复仍写入 context", result.finalText, "你好");
+  eq("没有把 delta 拆成多条消息", roles(result.context), "user,assistant");
 }
 
 // ---------- 2. 中断（这是修过的 bug） ----------
@@ -535,6 +566,20 @@ function fakeFetch(response: unknown, status = 200): typeof fetch {
   }) as unknown as typeof fetch;
 }
 
+function fakeSseFetch(events: unknown[], status = 200): typeof fetch {
+  return (async (_url: string, init: any) => {
+    lastBody = JSON.parse(init.body);
+    const body = events
+      .map((event: any) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+      .join("");
+    return new Response(body, {
+      status,
+      statusText: "test",
+      headers: { "content-type": "text/event-stream" },
+    });
+  }) as unknown as typeof fetch;
+}
+
 /** 借 adapter 把 context 转成 wire，抛错则返回 null */
 function capturedWire(context: Context): unknown | null {
   const original = globalThis.fetch;
@@ -682,6 +727,118 @@ async function testWireBlocks() {
   }
 }
 
+async function testWireStreaming() {
+  section("wire 转换：SSE 流式响应");
+
+  const original = globalThis.fetch;
+  globalThis.fetch = fakeSseFetch([
+    {
+      type: "message_start",
+      message: { usage: { input_tokens: 12, output_tokens: 0 } },
+    },
+    {
+      type: "content_block_start",
+      index: 0,
+      content_block: { type: "thinking", thinking: "", signature: "" },
+    },
+    {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "thinking_delta", thinking: "分析" },
+    },
+    { type: "content_block_stop", index: 0 },
+    {
+      type: "content_block_start",
+      index: 1,
+      content_block: { type: "text", text: "" },
+    },
+    {
+      type: "content_block_delta",
+      index: 1,
+      delta: { type: "text_delta", text: "你" },
+    },
+    {
+      type: "content_block_delta",
+      index: 1,
+      delta: { type: "text_delta", text: "好" },
+    },
+    { type: "content_block_stop", index: 1 },
+    {
+      type: "content_block_start",
+      index: 2,
+      content_block: { type: "tool_use", id: "u1", name: "bash", input: {} },
+    },
+    {
+      type: "content_block_delta",
+      index: 2,
+      delta: { type: "input_json_delta", partial_json: '{"command":' },
+    },
+    {
+      type: "content_block_delta",
+      index: 2,
+      delta: { type: "input_json_delta", partial_json: '"ls"}' },
+    },
+    { type: "content_block_stop", index: 2 },
+    {
+      type: "message_delta",
+      delta: { stop_reason: "tool_use" },
+      usage: {
+        input_tokens: 12,
+        output_tokens: 8,
+        cache_read_input_tokens: 4,
+        cache_creation_input_tokens: 2,
+      },
+    },
+    { type: "message_stop" },
+  ]);
+
+  try {
+    const streamEvents: ModelStreamEvent[] = [];
+    const provider = anthropicMessages({
+      baseUrl: "http://x",
+      apiKey: "k",
+      model: "m",
+    });
+    const msg = await provider.complete(
+      { messages: [userMessage("go")], tools: [] },
+      undefined,
+      (event) => streamEvents.push(event),
+    );
+
+    eq("请求启用 stream", lastBody.stream, true);
+    eq(
+      "只把可见文本作为增量发出",
+      streamEvents,
+      [
+        { type: "textStart" },
+        { type: "textDelta", text: "你" },
+        { type: "textDelta", text: "好" },
+        { type: "textEnd" },
+      ],
+    );
+    eq("完整块顺序不变", msg.content.map((block) => block.type), [
+      "thinking",
+      "text",
+      "toolCall",
+    ]);
+    eq("thinking 被完整拼接", (msg.content[0] as any).thinking, "分析");
+    eq("文本被完整拼接", (msg.content[1] as any).text, "你好");
+    eq("工具 JSON 增量被完整拼接", (msg.content[2] as ToolCallContent).arguments, {
+      command: "ls",
+    });
+    eq("流式 stop_reason 映射", msg.stopReason, "toolUse");
+    eq("流式 usage 合并", msg.usage, {
+      inputTokens: 12,
+      outputTokens: 8,
+      cacheReadTokens: 4,
+      cacheWriteTokens: 2,
+    });
+    check("流式 raw 不复制所有文本 delta", msg.raw !== undefined);
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
 async function testHttpError() {
   section("wire 转换：HTTP 错误");
 
@@ -705,6 +862,7 @@ async function main() {
 
   await testBasicFlow();
   await testMultiTurnConversation();
+  await testLoopStreamingEvents();
   await testAbortPairsResults();
   await testAbortBeforeStart();
   await testBashAbort();
@@ -718,6 +876,7 @@ async function main() {
   await testUsageAccumulates();
   await testWireFolding();
   await testWireBlocks();
+  await testWireStreaming();
   await testHttpError();
 
   console.log(
