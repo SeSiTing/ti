@@ -1,30 +1,22 @@
 /**
- * 生成 Homebrew formula。
+ * 为 GitHub Release 资产生成 Homebrew Formula。
  *
- *   npm run formula            # 用 npm 上的最新版本
- *   npm run formula -- 0.1.0   # 指定版本
+ *   npm run formula -- 0.1.0 /path/to/ti_0.1.0.tar.gz
  *
- * 版本号变更推送到 main 后，publish workflow 会调用本脚本，
- * 并自动提交 SeSiTing/homebrew-tap 的 Formula/ti.rb。
+ * 版本号变更推送到 main 后，publish workflow 会打包 Release 资产、
+ * 调用本脚本，并自动提交 SeSiTing/homebrew-tap 的 Formula/ti.rb。
  * 本地运行仍可用于预览最终 Formula。
- *
- * sha256 必须现算：npm registry 的 metadata 只给 sha1（dist.shasum）和
- * sha512（dist.integrity），homebrew 要的 sha256 hex 两个都不是。
  */
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 
-const PKG = "@sesiting/ti";
 const HOMEPAGE = "https://github.com/SeSiTing/ti-agent";
 
-interface Registry {
-  "dist-tags": { latest: string };
-  versions: Record<string, { dist: { tarball: string } }>;
-}
-
-function formula(version: string, url: string, sha256: string): string {
+function formula(version: string, sha256: string): string {
+  const url = `${HOMEPAGE}/releases/download/v${version}/ti_${version}.tar.gz`;
   return `# 由 \`npm run formula\` 生成，不要手改。
 class Ti < Formula
-  desc "极简 coding agent —— 一个 loop、三个工具、零运行时依赖"
+  desc "极简 coding agent —— 一个 loop、三个工具、零运行时 npm 依赖"
   homepage "${HOMEPAGE}"
   url "${url}"
   sha256 "${sha256}"
@@ -33,8 +25,8 @@ class Ti < Formula
   depends_on "node"
 
   def install
-    system "npm", "install", *std_npm_args
-    bin.install_symlink Dir["#{libexec}/bin/*"]
+    libexec.install "package.json", "dist"
+    bin.install_symlink libexec/"dist/index.js" => "ti"
   end
 
   test do
@@ -45,33 +37,16 @@ end`;
 }
 
 async function main(): Promise<void> {
-  const res = await fetch(
-    `https://registry.npmjs.org/${encodeURIComponent(PKG)}`,
-  );
-  if (!res.ok) {
-    console.error(
-      res.status === 404
-        ? `${PKG} 还没发布到 npm。先 \`npm publish --access public\`，再跑这个。`
-        : `registry 返回 ${res.status}`,
-    );
+  const version = process.argv[2];
+  const archive = process.argv[3];
+  if (!version || !/^\d+\.\d+\.\d+$/.test(version) || !archive) {
+    console.error("usage: npm run formula -- <version> <release-archive>");
     process.exit(1);
   }
 
-  const meta = (await res.json()) as Registry;
-  const version = process.argv[2] ?? meta["dist-tags"].latest;
-  const entry = meta.versions[version];
-  if (!entry) {
-    console.error(
-      `没有版本 ${version}。已发布：${Object.keys(meta.versions).join(", ")}`,
-    );
-    process.exit(1);
-  }
-
-  const url = entry.dist.tarball;
-  const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
+  const bytes = await readFile(archive);
   const sha256 = createHash("sha256").update(bytes).digest("hex");
-
-  console.log(formula(version, url, sha256));
+  console.log(formula(version, sha256));
 }
 
 main().catch((err) => {

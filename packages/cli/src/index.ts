@@ -10,7 +10,7 @@ import {
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 
-// 版本号的唯一真源是 package.json —— npm publish 认它，别处再抄一份必然不同步。
+// 版本号的唯一真源是 package.json —— CLI 和发布 workflow 都从这里读。
 // 相对路径在三种运行形态下都成立：tsx 跑 src/、node 跑 dist/、npm 装完跑 dist/。
 const VERSION = (
   createRequire(import.meta.url)("../package.json") as { version: string }

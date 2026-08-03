@@ -2,7 +2,7 @@
 
 ## 安装方式
 
-`ti` 目前还没发布到 npm / Homebrew；当前推荐从源码安装。
+`ti` 目前还没发布到 Homebrew；当前推荐从源码安装。
 
 要求：Node.js 20 或更高版本。
 
@@ -53,10 +53,9 @@ npm run ti -- "读一下 package.json，告诉我依赖有哪些"
 | base url | `TI_BASE_URL` → `BAILIAN_BASE_URL` → 百炼默认 |
 | model | `TI_MODEL` → `BAILIAN_MODEL` → `qwen3.7-max` |
 
-发布到 npm / Homebrew 之后，安装入口会是：
+发布到 Homebrew 之后，安装入口会是：
 
 ```bash
-npm install -g @sesiting/ti
 brew install SeSiTing/tap/ti
 ```
 
@@ -137,11 +136,10 @@ cd packages/cli && npm link
 推送 `packages/cli/package.json` 的版本号变更到 `main` 后，GitHub Actions 会自动：
 
 1. 执行 typecheck、selftest 和 build。
-2. 发布 `@sesiting/ti` 到 npm。
+2. 创建 `vX.Y.Z` GitHub Release，并上传 `ti_X.Y.Z.tar.gz`。
 3. 生成并提交 `SeSiTing/homebrew-tap` 的 `Formula/ti.rb`。
-4. 创建对应的 `vX.Y.Z` tag。
 
-仓库 Actions 需要一次性配置 `NPM_TOKEN` 和 `HOMEBREW_TAP_TOKEN` 两个 secret。
+仓库 Actions 只需要一次性配置 `HOMEBREW_TAP_TOKEN` secret。
 
 发布 patch 版本：
 
@@ -159,7 +157,7 @@ git push origin main
 brew install SeSiTing/tap/ti
 ```
 
-npm 包用 scope 消除重名：`@sesiting/ti`。用户侧的产品名、formula 名和命令名统一为 `ti`；GitHub 仓库名用 `ti-agent` 明确表达项目类型。
+`packages/cli` 的 workspace 包名保留为 `@sesiting/ti`，但不发布到 npm。用户侧的产品名、formula 名和命令名统一为 `ti`；GitHub 仓库名用 `ti-agent` 明确表达项目类型。
 
 走自建 tap 而不是 homebrew-core，是因为 core 有 [notability 门槛](https://github.com/Homebrew/brew/blob/master/docs/Package-Acceptance-Policy.md)（75 stars 或 30 forks/watchers，自荐还要翻三倍），自建 tap 零要求。
 

@@ -1,6 +1,7 @@
 {
   "name": "@sesiting/ti",
   "version": "0.0.1",
+  "private": true,
   "description": "极简 coding agent —— 一个 loop、三个工具、零运行时依赖",
   "license": "MIT",
   "homepage": "https://github.com/SeSiTing/ti-agent#readme",

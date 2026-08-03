@@ -1,4 +1,4 @@
-# Push a CLI version bump to main -> npm publish -> Homebrew Formula commit -> git tag.
+# Push a CLI version bump to main -> GitHub Release -> Homebrew Formula commit.
 name: Publish on Version Bump
 
 on:
@@ -27,80 +27,101 @@ jobs:
         with:
           node-version: 20
           cache: npm
-          registry-url: https://registry.npmjs.org
 
-      - name: Read version
+      - name: Detect version change
         id: version
+        env:
+          BEFORE: ${{ github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           VERSION=$(node -p "require('./packages/cli/package.json').version")
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          CHANGED=true
 
-      - name: Check release secrets
+          if [ "$EVENT_NAME" = "push" ] && git cat-file -e "$BEFORE:packages/cli/package.json" 2>/dev/null; then
+            git show "$BEFORE:packages/cli/package.json" > "$RUNNER_TEMP/previous-package.json"
+            PREVIOUS_VERSION=$(node -p "require('$RUNNER_TEMP/previous-package.json').version")
+            if [ "$VERSION" = "$PREVIOUS_VERSION" ]; then
+              CHANGED=false
+            fi
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "changed=$CHANGED" >> "$GITHUB_OUTPUT"
+          echo "Version: $VERSION; changed: $CHANGED"
+
+      - name: Check release secret
+        if: steps.version.outputs.changed == 'true'
         env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-        run: |
-          test -n "$NPM_TOKEN" || { echo "::error::Missing NPM_TOKEN"; exit 1; }
-          test -n "$HOMEBREW_TAP_TOKEN" || { echo "::error::Missing HOMEBREW_TAP_TOKEN"; exit 1; }
+        run: test -n "$HOMEBREW_TAP_TOKEN" || { echo "::error::Missing HOMEBREW_TAP_TOKEN"; exit 1; }
 
       - name: Check tag
         id: tag
+        if: steps.version.outputs.changed == 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           if git ls-remote --tags origin "refs/tags/v$VERSION" | grep -q .; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "Tag v$VERSION already exists; nothing to publish."
+            echo "Tag v$VERSION already exists; reusing its release asset."
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Install dependencies
-        if: steps.tag.outputs.exists == 'false'
+        if: steps.version.outputs.changed == 'true'
         run: npm ci
 
-      - name: Verify
-        if: steps.tag.outputs.exists == 'false'
+      - name: Verify and build
+        if: steps.version.outputs.changed == 'true' && steps.tag.outputs.exists == 'false'
         run: |
           npm run typecheck
           npm run selftest
           npm run build
 
-      - name: Check npm version
-        id: npm
-        if: steps.tag.outputs.exists == 'false'
+      - name: Package release asset
+        if: steps.version.outputs.changed == 'true' && steps.tag.outputs.exists == 'false'
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          if npm view "@sesiting/ti@$VERSION" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
-            echo "published=true" >> "$GITHUB_OUTPUT"
-            echo "@sesiting/ti@$VERSION is already published; continuing with Homebrew."
-          else
-            echo "published=false" >> "$GITHUB_OUTPUT"
-          fi
+          PACKAGE_DIR="$RUNNER_TEMP/ti-package"
+          mkdir -p "$PACKAGE_DIR/dist"
+          cp packages/cli/package.json "$PACKAGE_DIR/package.json"
+          cp -R packages/cli/dist/. "$PACKAGE_DIR/dist/"
+          chmod +x "$PACKAGE_DIR/dist/index.js"
+          tar -czf "$RUNNER_TEMP/ti_$VERSION.tar.gz" -C "$PACKAGE_DIR" package.json dist
 
-      - name: Publish npm package
-        if: steps.tag.outputs.exists == 'false' && steps.npm.outputs.published == 'false'
-        run: npm publish --workspace=@sesiting/ti --access public
+      - name: Create GitHub Release
+        if: steps.version.outputs.changed == 'true' && steps.tag.outputs.exists == 'false'
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" "$RUNNER_TEMP/ti_$VERSION.tar.gz" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "ti v$VERSION" \
+            --generate-notes
+
+      - name: Download existing release asset
+        if: steps.version.outputs.changed == 'true' && steps.tag.outputs.exists == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release download "v$VERSION" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "ti_$VERSION.tar.gz" \
+            --dir "$RUNNER_TEMP"
 
       - name: Generate Homebrew Formula
-        if: steps.tag.outputs.exists == 'false'
+        if: steps.version.outputs.changed == 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          for attempt in 1 2 3 4 5; do
-            if npm run --silent formula -- "$VERSION" > "$RUNNER_TEMP/ti.rb"; then
-              exit 0
-            fi
-            sleep $((attempt * 3))
-          done
-          echo "::error::npm registry did not return @sesiting/ti@$VERSION"
-          exit 1
+        run: npm run --silent formula -- "$VERSION" "$RUNNER_TEMP/ti_$VERSION.tar.gz" > "$RUNNER_TEMP/ti.rb"
 
       - name: Check out Homebrew tap
-        if: steps.tag.outputs.exists == 'false'
+        if: steps.version.outputs.changed == 'true'
         uses: actions/checkout@v7
         with:
           repository: SeSiTing/homebrew-tap
@@ -108,7 +129,7 @@ jobs:
           path: homebrew-tap
 
       - name: Update Homebrew Formula
-        if: steps.tag.outputs.exists == 'false'
+        if: steps.version.outputs.changed == 'true'
         working-directory: homebrew-tap
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -123,13 +144,3 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "Brew formula update for ti version v$VERSION"
           git push origin main
-
-      - name: Create tag
-        if: steps.tag.outputs.exists == 'false'
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "v$VERSION" -m "Release v$VERSION"
-          git push origin "v$VERSION"
