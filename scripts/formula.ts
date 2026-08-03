@@ -17,7 +17,7 @@
 import { createHash } from "node:crypto";
 
 const PKG = "@sesiting/ti";
-const HOMEPAGE = "https://github.com/SeSiTing/ti";
+const HOMEPAGE = "https://github.com/SeSiTing/ti-agent";
 
 interface Registry {
   "dist-tags": { latest: string };

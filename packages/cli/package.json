@@ -3,14 +3,14 @@
   "version": "0.0.1",
   "description": "极简 coding agent —— 一个 loop、三个工具、零运行时依赖",
   "license": "MIT",
-  "homepage": "https://github.com/SeSiTing/ti#readme",
+  "homepage": "https://github.com/SeSiTing/ti-agent#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/SeSiTing/ti.git",
+    "url": "git+https://github.com/SeSiTing/ti-agent.git",
     "directory": "packages/cli"
   },
   "bugs": {
-    "url": "https://github.com/SeSiTing/ti/issues"
+    "url": "https://github.com/SeSiTing/ti-agent/issues"
   },
   "type": "module",
   "bin": {
@@ -26,6 +26,6 @@
     "build": "tsup"
   },
   "devDependencies": {
-    "ti-agent-core": "*"
+    "@sesiting/ti-agent-core": "*"
   }
 }

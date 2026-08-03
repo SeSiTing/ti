@@ -16,7 +16,7 @@ import {
   type LoopEvent,
   type ModelProvider,
   type ToolCallContent,
-} from "ti-agent-core";
+} from "@sesiting/ti-agent-core";
 
 // ---------- 迷你断言 ----------
 

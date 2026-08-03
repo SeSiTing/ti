@@ -1,5 +1,5 @@
 {
-  "name": "ti-agent-core",
+  "name": "@sesiting/ti-agent-core",
   "version": "0.0.1",
   "private": true,
   "type": "module",

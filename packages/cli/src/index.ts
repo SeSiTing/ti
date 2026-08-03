@@ -6,7 +6,7 @@ import {
   type Context,
   type LoopEvent,
   type ModelProvider,
-} from "ti-agent-core";
+} from "@sesiting/ti-agent-core";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 

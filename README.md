@@ -7,8 +7,8 @@
 要求：Node.js 20 或更高版本。
 
 ```bash
-git clone git@github.com:SeSiTing/ti.git
-cd ti
+git clone git@github.com:SeSiTing/ti-agent.git
+cd ti-agent
 npm install
 npm run build
 cd packages/cli && npm link
@@ -101,7 +101,7 @@ Anthropic 协议要求一批并行工具的结果折叠进同一条 `user` 消�
 
 **3. `raw?: unknown` 逃生舱从第一版就留** —— provider 特有的字段走 `raw`，不进核心类型。这是防止 provider 细节渗透进 loop 的唯一闸门。
 
-包边界：`packages/cli`（`@sesiting/ti`）只从 `packages/core`（`ti-agent-core`）的公开导出 import，不深入 `src/` 内部文件。
+包边界：`packages/cli`（`@sesiting/ti`）只从 `packages/core`（`@sesiting/ti-agent-core`）的公开导出 import，不深入 `src/` 内部文件。
 
 ## 结构
 
@@ -148,7 +148,7 @@ npm run formula                                            # 3. 生成 formula�
 brew install SeSiTing/tap/ti
 ```
 
-npm 包用 scope 消除重名：`@sesiting/ti`。用户侧的项目名、formula 名和命令名统一为 `ti`。
+npm 包用 scope 消除重名：`@sesiting/ti`。用户侧的产品名、formula 名和命令名统一为 `ti`；GitHub 仓库名用 `ti-agent` 明确表达项目类型。
 
 走自建 tap 而不是 homebrew-core，是因为 core 有 [notability 门槛](https://github.com/Homebrew/brew/blob/master/docs/Package-Acceptance-Policy.md)（75 stars 或 30 forks/watchers，自荐还要翻三倍），自建 tap 零要求。
 
