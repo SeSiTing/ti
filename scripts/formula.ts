@@ -4,12 +4,9 @@
  *   npm run formula            # 用 npm 上的最新版本
  *   npm run formula -- 0.1.0   # 指定版本
  *
- * 输出贴进 SeSiTing/homebrew-tap 的 Formula/ti.rb 即可。
- *
- * 为什么不像 siti 那样让 CI 自动写：siti 是 Go，goreleaser 顺手就把 formula
- * 提交回 tap 了。ti 是 npm 包，没有等价工具，而发版频率低到不值得养一条 CI ——
- * 手动贴一次比维护 workflow 便宜。真发烦了再把这个脚本挂到 Actions 上，
- * 它的输出已经是最终产物，挂上去只差一个 git commit。
+ * 版本号变更推送到 main 后，publish workflow 会调用本脚本，
+ * 并自动提交 SeSiTing/homebrew-tap 的 Formula/ti.rb。
+ * 本地运行仍可用于预览最终 Formula。
  *
  * sha256 必须现算：npm registry 的 metadata 只给 sha1（dist.shasum）和
  * sha512（dist.integrity），homebrew 要的 sha256 hex 两个都不是。

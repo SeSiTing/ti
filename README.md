@@ -134,15 +134,26 @@ cd packages/cli && npm link
 
 ## 发布
 
-还没发布。链路是通的，三步：
+推送 `packages/cli/package.json` 的版本号变更到 `main` 后，GitHub Actions 会自动：
+
+1. 执行 typecheck、selftest 和 build。
+2. 发布 `@sesiting/ti` 到 npm。
+3. 生成并提交 `SeSiTing/homebrew-tap` 的 `Formula/ti.rb`。
+4. 创建对应的 `vX.Y.Z` tag。
+
+仓库 Actions 需要一次性配置 `NPM_TOKEN` 和 `HOMEBREW_TAP_TOKEN` 两个 secret。
+
+发布 patch 版本：
 
 ```bash
-npm run build                                              # 1. 出 dist/
-(cd packages/cli && npm publish --access public)           # 2. 发到 npm
-npm run formula                                            # 3. 生成 formula，贴进 tap 仓库
+npm version patch --workspace=@sesiting/ti --no-git-tag-version
+git add packages/cli/package.json package-lock.json
+VERSION=$(node -p "require('./packages/cli/package.json').version")
+git commit -m "chore: release ti $VERSION"
+git push origin main
 ```
 
-第 3 步的输出提交到 `SeSiTing/homebrew-tap` 的 `Formula/ti.rb`，之后别人就是：
+发布成功后，用户安装：
 
 ```bash
 brew install SeSiTing/tap/ti
