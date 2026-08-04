@@ -28,6 +28,11 @@ jobs:
           node-version: 20
           cache: npm
 
+      - name: Check version policy
+        env:
+          BASE_SHA: ${{ github.event.before }}
+        run: npm run check-version -- "$BASE_SHA" "$GITHUB_SHA"
+
       - name: Detect version change
         id: version
         env:

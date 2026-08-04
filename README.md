@@ -58,26 +58,15 @@ cd packages/cli && npm link
 
 ### 2. 配置模型
 
-最少只需要一个 API Key：
+以下三个环境变量都必须配置：
 
 ```bash
 export TI_API_KEY="your-api-key"
-```
-
-默认使用百炼 Anthropic 兼容端点和 `qwen3.7-max`。也可以覆盖完整配置：
-
-```bash
 export TI_BASE_URL="https://your-endpoint.example.com"
 export TI_MODEL="your-model"
 ```
 
-环境变量按以下顺序回退：
-
-| 配置 | 优先级 |
-|---|---|
-| API Key | `TI_API_KEY` → `BAILIAN_API_KEY` → `DASHSCOPE_API_KEY` → `ANTHROPIC_API_KEY` |
-| Base URL | `TI_BASE_URL` → `BAILIAN_BASE_URL` → 百炼默认端点 |
-| Model | `TI_MODEL` → `BAILIAN_MODEL` → `qwen3.7-max` |
+`TI_BASE_URL` 必须提供 Anthropic Messages 兼容接口。ti 不预设服务商、端点或模型，也不会回退读取其他服务商的环境变量。
 
 ### 3. 运行
 

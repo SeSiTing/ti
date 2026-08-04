@@ -28,9 +28,9 @@ const USAGE = `ti · 极简 coding agent
   /exit, /quit      退出
 
 环境变量
-  TI_API_KEY        API key（回退 BAILIAN_API_KEY / DASHSCOPE_API_KEY / ANTHROPIC_API_KEY）
-  TI_BASE_URL       端点（回退 BAILIAN_BASE_URL，默认百炼）
-  TI_MODEL          模型（回退 BAILIAN_MODEL，默认 qwen3.7-max）`;
+  TI_API_KEY        API key（必填）
+  TI_BASE_URL       Anthropic Messages 兼容端点（必填）
+  TI_MODEL          模型名称（必填）`;
 
 const SYSTEM_PROMPT = `You are ti, a coding agent running in the user's terminal.
 
@@ -46,26 +46,24 @@ interface Config {
 }
 
 function loadConfig(): Config {
-  const apiKey =
-    process.env.TI_API_KEY ??
-    process.env.BAILIAN_API_KEY ??
-    process.env.DASHSCOPE_API_KEY ??
-    process.env.ANTHROPIC_API_KEY;
+  const values = {
+    TI_API_KEY: process.env.TI_API_KEY?.trim(),
+    TI_BASE_URL: process.env.TI_BASE_URL?.trim(),
+    TI_MODEL: process.env.TI_MODEL?.trim(),
+  };
+  const missing = Object.entries(values)
+    .filter(([, value]) => !value)
+    .map(([name]) => name);
 
-  if (!apiKey) {
-    console.error(
-      "missing api key: set TI_API_KEY (or BAILIAN_API_KEY / DASHSCOPE_API_KEY / ANTHROPIC_API_KEY)",
-    );
+  if (missing.length > 0) {
+    console.error(`missing required environment variables: ${missing.join(", ")}`);
     process.exit(1);
   }
 
   return {
-    apiKey,
-    baseUrl:
-      process.env.TI_BASE_URL ??
-      process.env.BAILIAN_BASE_URL ??
-      "https://dashscope.aliyuncs.com/apps/anthropic",
-    model: process.env.TI_MODEL ?? process.env.BAILIAN_MODEL ?? "qwen3.7-max",
+    apiKey: values.TI_API_KEY!,
+    baseUrl: values.TI_BASE_URL!,
+    model: values.TI_MODEL!,
   };
 }
 
