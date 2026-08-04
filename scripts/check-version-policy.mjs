@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 const manifests = [
   "package.json",
   "packages/cli/package.json",
+  "packages/tui/package.json",
   "packages/core/package.json",
 ];
 
@@ -38,8 +39,8 @@ console.log(
 );
 
 function checkTransition(previousRevision, currentRevision) {
-  const previous = readSynchronizedVersion(previousRevision);
-  const current = readSynchronizedVersion(currentRevision);
+  const previous = readSynchronizedVersion(previousRevision, false);
+  const current = readSynchronizedVersion(currentRevision, true);
 
   if (current.major !== previous.major || current.minor !== previous.minor) {
     fail(
@@ -56,8 +57,14 @@ function checkTransition(previousRevision, currentRevision) {
   }
 }
 
-function readSynchronizedVersion(revision) {
-  const versions = manifests.map((path) => {
+function readSynchronizedVersion(revision, requireTui) {
+  const activeManifests = manifests.filter(
+    (path) =>
+      path !== "packages/tui/package.json" ||
+      requireTui ||
+      existsAtRevision(revision, path),
+  );
+  const versions = activeManifests.map((path) => {
     const packageJson = JSON.parse(git("show", `${revision}:${path}`));
     return { path, version: packageJson.version };
   });
@@ -74,6 +81,16 @@ function readSynchronizedVersion(revision) {
       version: packageLock.packages["packages/core"].version,
     },
   );
+  const lockedTuiVersion = packageLock.packages["packages/tui"]?.version;
+  if (requireTui && !lockedTuiVersion) {
+    fail(`${short(revision)} is missing packages/tui from package-lock.json`);
+  }
+  if (lockedTuiVersion) {
+    versions.push({
+      path: "package-lock.json#packages/tui",
+      version: lockedTuiVersion,
+    });
+  }
   const uniqueVersions = new Set(versions.map(({ version }) => version));
 
   if (uniqueVersions.size !== 1) {
@@ -102,6 +119,17 @@ function parseVersion(version, revision) {
 
 function git(...args) {
   return execFileSync("git", args, { encoding: "utf8" }).trim();
+}
+
+function existsAtRevision(revision, path) {
+  try {
+    execFileSync("git", ["cat-file", "-e", `${revision}:${path}`], {
+      stdio: "ignore",
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function short(revision) {

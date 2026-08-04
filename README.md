@@ -133,6 +133,8 @@ flowchart LR
 packages/
 ├── cli/
 │   └── src/index.ts                 # 参数、交互、事件渲染
+├── tui/                             # 全屏终端前端（预留边界）
+│   └── README.md
 └── core/
     └── src/
         ├── types.ts                 # Message / Content / Event / Tool
@@ -148,7 +150,9 @@ scripts/
 └── formula.ts                       # Homebrew Formula 生成器
 ```
 
-`packages/cli` 只从 `packages/core` 的公开入口导入，不深入 core 的内部文件。
+`packages/cli` 和未来的 `packages/tui` 都只从 `packages/core` 的公开入口导入，
+不深入 core 的内部文件。两种前端共享同一套 loop、模型协议、工具和事件，
+但各自维护输入与渲染代码。
 
 ## 设计约束
 
