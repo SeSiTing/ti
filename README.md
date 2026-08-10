@@ -16,7 +16,7 @@
 </div>
 
 > [!NOTE]
-> `ti` 目前处于 `0.0.x` 学习阶段，已经可以流式完成多轮对话、读取和修改文件、执行命令。暂未发布 Homebrew，当前请从源码安装。
+> `ti` 目前处于 `0.0.x` 学习阶段，已经可以流式完成多轮对话、读取和修改文件、执行命令，并通过 Homebrew 发布。
 
 ```text
 $ ti
@@ -46,7 +46,13 @@ ti · qwen3.7-max
 
 ### 1. 安装
 
-需要 [Node.js](https://nodejs.org/) 20 或更高版本。
+Homebrew 安装：
+
+```bash
+brew install SeSiTing/tap/ti
+```
+
+也可以从源码安装，需要 [Node.js](https://nodejs.org/) 20 或更高版本：
 
 ```bash
 git clone https://github.com/SeSiTing/ti-agent.git
@@ -77,12 +83,20 @@ ti
 # 执行一次后退出
 ti "总结这个项目的目录结构"
 
-# 查看帮助和版本
-ti --help
-ti --version
+# 查看帮助和版本（长短选项等价）
+ti -h
+ti -v
 ```
 
 交互模式会保留当前会话的消息、工具调用和结果，可以继续追问。输入 `/exit`、`/quit` 或按 `Ctrl-D` 退出。
+
+`ti` 只在第一个 prompt 词之前解析选项，因此 prompt 中出现 `--help` 不会误触发帮助。prompt 本身以短横线开头时，用 `--` 结束选项解析：
+
+```bash
+ti -- "-h 是什么含义"
+```
+
+运行 `ti -h` 可以查看完整用法、必填模型配置、交互控制、内置工具、示例和退出码。
 
 只想在仓库中临时运行、不安装全局命令时：
 

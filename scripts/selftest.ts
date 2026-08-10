@@ -18,6 +18,11 @@ import {
   type ModelStreamEvent,
   type ToolCallContent,
 } from "@sesiting/ti-agent-core";
+import {
+  CliUsageError,
+  formatHelp,
+  parseArgs,
+} from "../packages/cli/src/args.js";
 
 // ---------- 迷你断言 ----------
 
@@ -855,6 +860,49 @@ async function testHttpError() {
   }
 }
 
+function testCliArgsAndHelp() {
+  section("CLI 参数与帮助");
+
+  eq("空参数进入交互模式", parseArgs([]), { kind: "run", prompt: "" });
+  eq("短帮助选项", parseArgs(["-h"]), { kind: "help" });
+  eq("长帮助选项", parseArgs(["--help"]), { kind: "help" });
+  eq("短版本选项", parseArgs(["-v"]), { kind: "version" });
+  eq("长版本选项", parseArgs(["--version"]), { kind: "version" });
+  eq("多词 prompt 原样连接", parseArgs(["read", "package.json"]), {
+    kind: "run",
+    prompt: "read package.json",
+  });
+  eq("prompt 内的选项文本不被截走", parseArgs(["解释", "--help"]), {
+    kind: "run",
+    prompt: "解释 --help",
+  });
+  eq("双横线允许短横线开头的 prompt", parseArgs(["--", "-h", "是什么"]), {
+    kind: "run",
+    prompt: "-h 是什么",
+  });
+
+  let usageError: unknown;
+  try {
+    parseArgs(["--wat"]);
+  } catch (err) {
+    usageError = err;
+  }
+  check("未知选项是用法错误", usageError instanceof CliUsageError);
+  if (usageError instanceof CliUsageError) {
+    eq("用法错误退出码", usageError.exitCode, 2);
+    check("错误包含未知选项", usageError.message.includes("--wat"));
+  }
+
+  const help = formatHelp("1.2.3");
+  check("帮助显示当前版本", help.includes("v1.2.3"));
+  check("帮助覆盖三个必填配置", ["TI_API_KEY", "TI_BASE_URL", "TI_MODEL"].every(
+    (name) => help.includes(name),
+  ));
+  check("帮助说明 Messages 路径", help.includes("/v1/messages"));
+  check("帮助说明双横线", help.includes("ti -- <prompt...>"));
+  check("帮助说明退出码", help.includes("130"));
+}
+
 // ---------- run ----------
 
 async function main() {
@@ -878,6 +926,7 @@ async function main() {
   await testWireBlocks();
   await testWireStreaming();
   await testHttpError();
+  testCliArgsAndHelp();
 
   console.log(
     `\n${failed === 0 ? "\x1b[32m✅" : "\x1b[31m❌"} ${passed} passed, ${failed} failed\x1b[0m`,

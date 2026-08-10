@@ -9,28 +9,13 @@ import {
 } from "@sesiting/ti-agent-core";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
+import { CliUsageError, formatHelp, parseArgs } from "./args.js";
 
 // 版本号的唯一真源是 package.json —— CLI 和发布 workflow 都从这里读。
 // 相对路径在三种运行形态下都成立：tsx 跑 src/、node 跑 dist/、npm 装完跑 dist/。
 const VERSION = (
   createRequire(import.meta.url)("../package.json") as { version: string }
 ).version;
-
-const USAGE = `ti · 极简 coding agent
-
-用法
-  ti                进入交互式多轮对话
-  ti <prompt>       把 prompt 交给 agent，跑完退出
-  ti --version      打印版本
-  ti --help         打印本帮助
-
-交互命令
-  /exit, /quit      退出
-
-环境变量
-  TI_API_KEY        API key（必填）
-  TI_BASE_URL       Anthropic Messages 兼容端点（必填）
-  TI_MODEL          模型名称（必填）`;
 
 const SYSTEM_PROMPT = `You are ti, a coding agent running in the user's terminal.
 
@@ -275,18 +260,27 @@ async function runInteractive(
 }
 
 async function main(): Promise<number> {
-  const argv = process.argv.slice(2);
+  let command;
+  try {
+    command = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    if (err instanceof CliUsageError) {
+      console.error(`ti: ${err.message}\n运行 'ti --help' 查看用法。`);
+      return err.exitCode;
+    }
+    throw err;
+  }
 
-  if (argv.includes("--version") || argv.includes("-v")) {
+  if (command.kind === "version") {
     console.log(VERSION);
     return 0;
   }
-  if (argv.includes("--help") || argv.includes("-h")) {
-    console.log(USAGE);
+  if (command.kind === "help") {
+    console.log(formatHelp(VERSION));
     return 0;
   }
 
-  const prompt = argv.join(" ").trim();
+  const prompt = command.prompt;
   const config = loadConfig();
   const provider = anthropicMessages({
     ...config,
