@@ -863,7 +863,11 @@ async function testHttpError() {
 function testCliArgsAndHelp() {
   section("CLI 参数与帮助");
 
-  eq("空参数进入交互模式", parseArgs([]), { kind: "run", prompt: "" });
+  eq("空参数进入交互模式", parseArgs([]), {
+    kind: "run",
+    prompt: "",
+    tui: false,
+  });
   eq("短帮助选项", parseArgs(["-h"]), { kind: "help" });
   eq("长帮助选项", parseArgs(["--help"]), { kind: "help" });
   eq("短版本选项", parseArgs(["-v"]), { kind: "version" });
@@ -871,14 +875,38 @@ function testCliArgsAndHelp() {
   eq("多词 prompt 原样连接", parseArgs(["read", "package.json"]), {
     kind: "run",
     prompt: "read package.json",
+    tui: false,
   });
   eq("prompt 内的选项文本不被截走", parseArgs(["解释", "--help"]), {
     kind: "run",
     prompt: "解释 --help",
+    tui: false,
   });
   eq("双横线允许短横线开头的 prompt", parseArgs(["--", "-h", "是什么"]), {
     kind: "run",
     prompt: "-h 是什么",
+    tui: false,
+  });
+
+  eq("--tui 不终止解析，可带 prompt", parseArgs(["--tui", "读一下", "package.json"]), {
+    kind: "run",
+    prompt: "读一下 package.json",
+    tui: true,
+  });
+  eq("单独的 --tui 进入交互模式", parseArgs(["--tui"]), {
+    kind: "run",
+    prompt: "",
+    tui: true,
+  });
+  eq("--tui 与双横线可共存", parseArgs(["--tui", "--", "-h", "是什么"]), {
+    kind: "run",
+    prompt: "-h 是什么",
+    tui: true,
+  });
+  eq("prompt 里的 --tui 不开全屏", parseArgs(["解释", "--tui"]), {
+    kind: "run",
+    prompt: "解释 --tui",
+    tui: false,
   });
 
   let usageError: unknown;
@@ -900,6 +928,7 @@ function testCliArgsAndHelp() {
   ));
   check("帮助说明 Messages 路径", help.includes("/v1/messages"));
   check("帮助说明双横线", help.includes("ti -- <prompt...>"));
+  check("帮助说明 --tui", help.includes("--tui"));
   check("帮助说明退出码", help.includes("130"));
 }
 

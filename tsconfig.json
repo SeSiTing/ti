@@ -12,7 +12,8 @@
     "types": ["node"],
     "baseUrl": ".",
     "paths": {
-      "@sesiting/ti-agent-core": ["./packages/core/src/index.ts"]
+      "@sesiting/ti-agent-core": ["./packages/core/src/index.ts"],
+      "@sesiting/ti-agent-tui": ["./packages/tui/src/index.ts"]
     }
   },
   "include": ["packages/*/src/**/*", "scripts/**/*"]

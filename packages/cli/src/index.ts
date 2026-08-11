@@ -7,6 +7,7 @@ import {
   type LoopEvent,
   type ModelProvider,
 } from "@sesiting/ti-agent-core";
+import { runTui } from "@sesiting/ti-agent-tui";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { CliUsageError, formatHelp, parseArgs } from "./args.js";
@@ -293,6 +294,18 @@ async function main(): Promise<number> {
     systemPrompt: SYSTEM_PROMPT,
     messages: [],
   };
+
+  // TUI 自己画标题栏，别先往主屏写一行 —— 进 alt screen 后它会消失，
+  // 退出时又会随主屏一起冒出来。
+  if (command.tui) {
+    // openTerminal 里也有这道检查（库级不变量），但那条路径抛异常、带堆栈。
+    // 面向用户的提示归 CLI 管，所以在派发前先拦一次。
+    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+      console.error("ti --tui 需要真实终端；管道或重定向下请用 ti 或 ti <prompt>");
+      return 1;
+    }
+    return runTui(context, provider, prompt || undefined);
+  }
 
   console.log(cyan(`ti · ${config.model}\n`));
 

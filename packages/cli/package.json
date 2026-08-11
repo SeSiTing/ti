@@ -1,6 +1,6 @@
 {
   "name": "@sesiting/ti",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "private": true,
   "description": "极简 coding agent —— 一个 loop、三个工具、零运行时依赖",
   "license": "MIT",
@@ -27,6 +27,7 @@
     "build": "tsup"
   },
   "devDependencies": {
-    "@sesiting/ti-agent-core": "*"
+    "@sesiting/ti-agent-core": "*",
+    "@sesiting/ti-agent-tui": "*"
   }
 }

@@ -1,7 +1,7 @@
 export type CliCommand =
   | { kind: "help" }
   | { kind: "version" }
-  | { kind: "run"; prompt: string };
+  | { kind: "run"; prompt: string; tui: boolean };
 
 export class CliUsageError extends Error {
   readonly exitCode = 2;
@@ -17,20 +17,28 @@ export class CliUsageError extends Error {
  * 不会被 ti 截走；prompt 自身以 `-` 开头时可用 `--` 明确结束选项解析。
  */
 export function parseArgs(argv: readonly string[]): CliCommand {
+  // --tui 是标志而不是终止解析的动作，所以要累积、继续往后看：
+  // `ti --tui "读一下 package.json"` 需要同时拿到标志和 prompt。
+  let tui = false;
+
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
 
     if (arg === "--") {
-      return { kind: "run", prompt: argv.slice(i + 1).join(" ").trim() };
+      return { kind: "run", prompt: argv.slice(i + 1).join(" ").trim(), tui };
     }
     if (arg === "-h" || arg === "--help") return { kind: "help" };
     if (arg === "-v" || arg === "--version") return { kind: "version" };
+    if (arg === "--tui") {
+      tui = true;
+      continue;
+    }
     if (arg.startsWith("-")) throw new CliUsageError(`未知选项：${arg}`);
 
-    return { kind: "run", prompt: argv.slice(i).join(" ").trim() };
+    return { kind: "run", prompt: argv.slice(i).join(" ").trim(), tui };
   }
 
-  return { kind: "run", prompt: "" };
+  return { kind: "run", prompt: "", tui };
 }
 
 export function formatHelp(version: string): string {
@@ -39,9 +47,11 @@ export function formatHelp(version: string): string {
 用法
   ti                         进入交互式多轮对话
   ti <prompt...>             执行一次任务后退出
+  ti --tui                   进入全屏终端界面
   ti -- <prompt...>          执行以短横线开头的 prompt
 
 选项
+      --tui                  使用全屏终端界面，需要真实 TTY
   -h, --help                 显示帮助并退出
   -v, --version              显示版本并退出
   --                         结束选项解析
@@ -67,6 +77,7 @@ export function formatHelp(version: string): string {
 
 示例
   ti
+  ti --tui
   ti "总结这个项目的目录结构"
   ti "解释 --help 为什么出现在这句话里"
   ti -- "-h 是什么含义"

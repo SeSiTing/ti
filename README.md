@@ -83,6 +83,10 @@ ti
 # 执行一次后退出
 ti "总结这个项目的目录结构"
 
+# 全屏界面（需要真实 TTY）
+ti --tui
+ti --tui "总结这个项目的目录结构"
+
 # 查看帮助和版本（长短选项等价）
 ti -h
 ti -v
@@ -146,9 +150,15 @@ flowchart LR
 ```text
 packages/
 ├── cli/
-│   └── src/index.ts                 # 参数、交互、事件渲染
-├── tui/                             # 全屏终端前端（预留边界）
-│   └── README.md
+│   └── src/index.ts                 # 参数、配置、行式交互与渲染
+├── tui/                             # 全屏终端前端（ti --tui）
+│   └── src/
+│       ├── app.ts                   # 主循环：事件 → 抄本、按键、中断
+│       ├── screen.ts                # 行级差分渲染
+│       ├── terminal.ts              # raw mode / alt screen / 状态恢复
+│       ├── editor.ts                # 多行输入缓冲
+│       ├── keys.ts                  # 按键解码
+│       └── width.ts                 # 显示宽度与换行
 └── core/
     └── src/
         ├── types.ts                 # Message / Content / Event / Tool
@@ -164,9 +174,14 @@ scripts/
 └── formula.ts                       # Homebrew Formula 生成器
 ```
 
-`packages/cli` 和未来的 `packages/tui` 都只从 `packages/core` 的公开入口导入，
+`packages/cli` 和 `packages/tui` 都只从 `packages/core` 的公开入口导入，
 不深入 core 的内部文件。两种前端共享同一套 loop、模型协议、工具和事件，
 但各自维护输入与渲染代码。
+
+`packages/cli` 保留唯一入口：argv、配置、`SYSTEM_PROMPT`、provider 组装都在
+那边完成，`--tui` 只是把装配好的 `Context` 和 `ModelProvider` 交给
+`runTui()`。所以依赖方向是 `cli → tui → core`，配置和 system prompt
+在仓库里只有一份。TUI 侧的契约见 [packages/tui/README.md](packages/tui/README.md)。
 
 ## 设计约束
 

@@ -20,6 +20,6 @@ export default defineConfig({
   sourcemap: true,
   // 不 minify：agent 崩了要能从堆栈看出是哪一层，几十 KB 换可读性很划算。
   minify: false,
-  noExternal: ["@sesiting/ti-agent-core"],
+  noExternal: ["@sesiting/ti-agent-core", "@sesiting/ti-agent-tui"],
   banner: { js: "#!/usr/bin/env node" },
 });

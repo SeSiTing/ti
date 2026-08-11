@@ -16,16 +16,20 @@ jobs:
         with:
           fetch-depth: 0
 
+      # 版本策略只对 main 校验。
+      #
+      # 原先 PR 也校验，等于要求功能分支的每个 commit 都 patch +1。多条前端
+      # 分支并行时这必然互相冲突，而且 rebase 之后每个 commit 都得重跑
+      # version:patch —— 那比代码冲突更烦，且毫无收益。
+      #
+      # 现在的约定：功能分支不碰版本号，合并到 main 时补一次。
+      # 这依赖 squash merge —— 一次合并落成 main 上的一个 commit。
+      # 用 merge commit 或 rebase merge 会带进多个未 +1 的 commit，这一步会拒。
       - name: Check version policy
+        if: github.event_name == 'push'
         env:
           PUSH_BASE_SHA: ${{ github.event.before }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          BASE_SHA="$PUSH_BASE_SHA"
-          if [ -n "$PR_BASE_SHA" ]; then
-            BASE_SHA="$PR_BASE_SHA"
-          fi
-          npm run check-version -- "$BASE_SHA" "$GITHUB_SHA"
+        run: npm run check-version -- "$PUSH_BASE_SHA" "$GITHUB_SHA"
 
       - uses: actions/setup-node@v7
         with:
